@@ -196,7 +196,7 @@ function progressBar(c: Card, compact = false): HTMLElement | null {
   return h("div", { class: "prog" }, h("div", { class: "row" }, h("span", {}, "Progress"), h("span", { class: "sp" }), h("span", { class: "n" }, `${p.done} of ${p.total}`)), bar);
 }
 
-// S-48: the building card's bar, split 75/25: Claude's todo list for this build on the left,
+// S-48: the building card's bar, split 75/25: Claude's progress steps for this build on the left,
 // requirements met on the right (carried over between builds).
 function buildProgress(c: Card): HTMLElement {
   const p = progress(c);
@@ -204,12 +204,12 @@ function buildProgress(c: Card): HTMLElement {
   const td = items.filter((x) => x.done).length;
   const d = `--d:-${(Date.now() % 2000) / 1000}s`;
   const fill = (n: number, of: number) => h("div", { class: "bar" }, h("i", { style: `width:${of ? Math.round((n / of) * 100) : 0}%;${d}` }));
-  // Labels share one row (a quarter is too narrow for its own): todos at the left edge of the left
+  // Labels share one row (a quarter is too narrow for its own): steps at the left edge of the left
   // bar, requirements at the right edge of the right bar.
   return h(
     "div",
     { class: "prog split" },
-    h("div", { class: "row" }, h("span", { class: `n${items.length ? "" : " none"}` }, items.length ? `${td} of ${items.length} todos` : "No todo list yet"), h("span", { class: "sp" }), h("span", { class: "n" }, p.total ? `${p.done} of ${p.total} reqs` : "No reqs")),
+    h("div", { class: "row" }, h("span", { class: `n${items.length ? "" : " none"}` }, items.length ? `${td} of ${items.length} steps` : "No progress yet"), h("span", { class: "sp" }), h("span", { class: "n" }, p.total ? `${p.done} of ${p.total} reqs` : "No reqs")),
     h("div", { class: "halves" }, h("div", { class: "half todo" }, fill(td, items.length)), h("div", { class: "half reqs" }, fill(p.done, p.total))),
   );
 }
@@ -1371,11 +1371,14 @@ function drawLines(content: HTMLElement) {
     if (isNew(c)) return "var(--indigo-line)";
     return "var(--line)";
   };
+  // S-27 req 8: three layers of lines, painted bottom to top: finished cards, the rest, the active card.
+  const finished: string[] = [];
   const flows: string[] = [];
   const dots: string[] = [];
   const line = (d: string, c: Card) => {
     const flow = c.status === "active" && !stalledOn(c).length && !quietFor(c);
-    (flow ? flows : paths).push(`<path d="${d}" stroke="${color(c)}"${flow ? ' class="flow"' : ""}/>`);
+    const layer = c.status === "active" ? flows : ["done", "rejected", "replaced"].includes(c.status) ? finished : paths;
+    layer.push(`<path d="${d}" stroke="${color(c)}"${flow ? ' class="flow"' : ""}/>`);
   };
   const dotColor = (c: Card) => (c.kind === "spec" && c.status === "active" ? "var(--text)" : c.kind === "spec" && ["approved", "queued"].includes(c.status) ? "var(--green)" : c.kind === "question" && c.status === "open" ? "var(--amber)" : "var(--faint)");
 
@@ -1425,8 +1428,8 @@ function drawLines(content: HTMLElement) {
     }
     if (any) dots.push(`<circle cx="${x}" cy="${y0}" r="3" fill="var(--card)" stroke="var(--faint)"/>`);
   }
-  // Paint order (S-27 req 8): plain lines, then the build line into the active card, then the dots.
-  const el = svg(`<svg id="lines" width="${W}" height="${H}" fill="none" stroke-width="1.5">${paths.join("")}${flows.join("")}${dots.join("")}</svg>`);
+  // Paint order (S-27 req 8): finished lines, other lines, the line into the active card, then the dots.
+  const el = svg(`<svg id="lines" width="${W}" height="${H}" fill="none" stroke-width="1.5">${finished.join("")}${paths.join("")}${flows.join("")}${dots.join("")}</svg>`);
   content.prepend(el);
 }
 
@@ -1629,7 +1632,7 @@ function designsSection(c: Card): HTMLElement | null {
       h("span", { class: "sp" }),
       // S-46: without variants the design is signed off as a whole.
       variants.length || !boards.length || ref ? null : reviewPill(boards[0].status),
-      variants.length ? h("button", { class: "dz-btn", onclick: () => open("board") }, svg(BOARD_ICON), "Open board") : null,
+      boards.length > 1 ? h("button", { class: "dz-btn", onclick: () => open("board") }, svg(BOARD_ICON), "Open board") : null,
       sw,
     ),
     ref ? h("div", { class: "dz-lock" }, svg(LOCK_ICON), `As approved ${ago(ref.at)}${ref.version >= 0 ? ` (${snapLabel(ref)})` : ""}, read only. Pins as they were.`) : null,
@@ -2030,9 +2033,28 @@ function closeViewer() {
   review = { sel: "", comment: "", pin: null, focus: "", active: 0, err: "" };
   render();
 }
+const PREV_ICON = `<svg width="10" height="10" viewBox="0 0 10 10"><path d="M6.5 2L3.5 5l3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const NEXT_ICON = `<svg width="10" height="10" viewBox="0 0 10 10"><path d="M3.5 2l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+// S-45 req 13: Previous, "n of m" and Next in the single artboard's bar; same as the arrow keys.
+function stepNav(i: number, n: number): HTMLElement {
+  return h(
+    "div",
+    { class: "dzv-step" },
+    h("button", { title: "Previous (Left arrow)", disabled: i <= 0, onclick: () => stepViewer(-1) }, svg(PREV_ICON), "Previous"),
+    h("span", { class: "dzv-stepn" }, `${i + 1} of ${n}`),
+    h("button", { title: "Next (Right arrow)", disabled: i >= n - 1, onclick: () => stepViewer(1) }, "Next", svg(NEXT_ICON)),
+  );
+}
+
+// S-45 req 13: artboards in the order the whole board shows them (grouped by variant).
+function boardOrder(boards: Artboard[]): Artboard[] {
+  const vs = variantsIn(boards);
+  return vs.length ? [...vs.flatMap((v) => boards.filter((a) => a.variant === v)), ...boards.filter((a) => !a.variant || !vs.includes(a.variant))] : boards;
+}
+
 function stepViewer(d: number) {
   if (!viewer || viewer.mode !== "one") return;
-  const list = vBoards(viewer.spec);
+  const list = boardOrder(vBoards(viewer.spec));
   const i = list.findIndex((a) => a.id === viewer!.id);
   const next = list[i + d];
   if (!next) return;
@@ -2134,7 +2156,7 @@ function viewerPanel(): HTMLElement | null {
   world.style.transform = `translate(${v.x}px, ${v.y}px) scale(${z0})`;
   world.style.setProperty("--iz", String(1 / z0));
 
-  const stage = h("div", { class: `dzv-stage${!readOnly ? " can-pin" : ""}` }, world, h("div", { class: "dzv-hint" }, readOnly ? "Read only. Drag to pan, pinch or Cmd scroll to zoom, Esc to close" : one ? `${pinHint()}, drag to pan, pinch or Cmd scroll to zoom, arrows to step, Esc to close` : `${pinHint()}, ${variants.length ? "click a variant to see its notes, " : ""}double-click an artboard to focus it, Esc to close`), one ? h("div", { class: "dzv-pos" }, `${boards.indexOf(one) + 1} / ${boards.length}`) : null);
+  const stage = h("div", { class: `dzv-stage${!readOnly ? " can-pin" : ""}` }, world, h("div", { class: "dzv-hint" }, readOnly ? "Read only. Drag to pan, pinch or Cmd scroll to zoom, Esc to close" : one ? `${pinHint()}, drag to pan, pinch or Cmd scroll to zoom, arrows to step, Esc to close` : `${pinHint()}, ${variants.length ? "click a variant to see its notes, " : ""}double-click an artboard to focus it, Esc to close`));
   // Drag pans; a click without a drag drops a pin (one artboard) or picks a variant (whole board).
   // Pinch, Cmd or Ctrl scroll zooms at the pointer; plain scroll pans.
   let drag: { x: number; y: number; vx: number; vy: number; moved: boolean; target: HTMLElement } | null = null;
@@ -2218,7 +2240,8 @@ function viewerPanel(): HTMLElement | null {
         one ? h("span", { class: "dzv-size" }, `${one.width.replace("px", "")} x ${one.height.replace("px", "")}`) : null,
         // S-47: an approved snapshot says so, with a way back to today's design.
         readOnly ? h("span", { class: "dzv-lock" }, svg(LOCK_ICON), ref && ref.version >= 0 ? `${snapLabel(ref)}, approved ${ago(ref.at)}` : `Approved ${ref ? ago(ref.at) : ""}`.trim()) : null,
-        one && (variants.length || boards.length > 1) ? h("button", { class: "dzv-back", onclick: () => openViewer(v.spec, "board", undefined, true) }, svg(BOARD_ICON), "All designs") : null,
+        boards.length > 1 ? h("button", { class: "dzv-back", onclick: () => openViewer(v.spec, "board", undefined, true) }, svg(BOARD_ICON), "All designs") : null,
+        one && boards.length > 1 ? stepNav(boardOrder(boards).indexOf(one), boards.length) : null,
         h("span", { class: "sp" }),
         readOnly && designsOf(v.spec).length ? h("button", { class: "dzv-back", onclick: () => openViewer(v.spec, v.mode, v.mode === "one" && designsOf(v.spec).some((a) => a.id === v.id) ? v.id : undefined) }, "Open current") : null,
         h(

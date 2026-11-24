@@ -637,18 +637,43 @@ export class Board {
 
   // Set the spotlight (S-18). Every ID must exist; clear removes it.
   // S-13 / D-4: Claude records the result of running a spec's acceptance checks.
-  // S-48: Claude's todo list for the active build, replaced whole on each call. Not logged: it
-  // shows only as the card's todo progress bar (req 6).
-  todos(args: { id: string; items: { text: string; done?: boolean }[] }): TodoList {
+  // S-48: Claude's progress steps for the active build. The full list (steps, or items under the
+  // old spill_todos name) replaces the steps; done: [n] marks steps finished by number (1-based)
+  // without resending them. Not logged: it shows only as the card's progress bar (req 6).
+  progress(args: { id: string; steps?: { text: string; done?: boolean }[]; items?: { text: string; done?: boolean }[]; done?: number[] }): TodoList {
     const card = this.store.get(args.id);
     if (card.kind !== "spec") throw new Error(`${card.id} is not a spec`);
-    if (card.status !== "active") throw new Error(`${card.id} is ${card.status}; a todo list is for a spec you are building (active)`);
-    if (!Array.isArray(args.items) || !args.items.length) throw new Error("Pass the full todo list: items, each with text and done");
-    const items = args.items.map((x) => ({ text: String(x?.text ?? "").trim(), done: x?.done === true }));
-    if (items.some((x) => !x.text)) throw new Error("Each todo needs text");
+    if (card.status !== "active") throw new Error(`${card.id} is ${card.status}; progress steps are for a spec you are building (active)`);
+    const given = args.steps ?? args.items;
+    const prev = this.store.todos()[card.id];
+    let items: TodoList["items"];
+    if (given !== undefined) {
+      if (!Array.isArray(given) || !given.length) throw new Error("Pass the steps (each with text and done), or done: [step numbers] to report finished steps");
+      items = given.map((x) => ({ text: String(x?.text ?? "").trim(), done: x?.done === true }));
+      if (items.some((x) => !x.text)) throw new Error("Each step needs text");
+    } else {
+      if (!prev?.items.length) throw new Error(`${card.id} has no progress steps yet; record them first with steps: [{text, done}]`);
+      items = prev.items.map((x) => ({ ...x }));
+    }
+    for (const n of args.done ?? []) {
+      if (!Number.isInteger(n) || n < 1 || n > items.length) throw new Error(`No step ${n}; steps are numbered 1 to ${items.length}`);
+      items[n - 1].done = true;
+    }
+    if (given === undefined && !args.done?.length) throw new Error("Pass done: [step numbers] to report finished steps, or steps to replace the list");
     const list: TodoList = { at: new Date().toISOString(), items };
     this.store.saveTodos(card.id, list);
     return list;
+  }
+
+  // S-48 v2 req 8: called on Claude's comment on its active spec. True when no step was reported
+  // since its previous comment (or none recorded at all), so the reply can remind it.
+  progressStale(id: string): boolean {
+    const card = this.store.get(id);
+    if (card.kind !== "spec" || card.status !== "active") return false;
+    const list = this.store.todos()[id];
+    if (!list) return true;
+    if (!list.quiet) this.store.saveTodos(id, { ...list, quiet: true });
+    return list.quiet === true;
   }
 
   checks(args: { id: string; running?: boolean; results?: CheckRun["results"] }): CheckRun {

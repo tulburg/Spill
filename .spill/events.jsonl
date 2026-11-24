@@ -831,3 +831,32 @@
 {"at":"2026-11-15T19:09:28.396Z","actor":"claude","action":"checks","card":"S-27","detail":"1 of 1 passed"}
 {"at":"2026-11-15T19:09:28.409Z","actor":"claude","action":"comment","card":"S-27","detail":"Req 8 done. ui/main.ts drawLines: lines go into three layers (plain paths, the flowing build line into the active card, connector dots) and are painted in that order, so a section branch or child line never covers the build line. Verified on a board copy; 76 tests pass."}
 {"at":"2026-11-15T19:09:30.323Z","actor":"claude","action":"status","card":"S-27","detail":"active -> done: Req 8 shipped: the build line is painted above all other lines."}
+{"at":"2026-11-15T23:52:12.656Z","actor":"claude","action":"update","card":"S-48","detail":"title, body"}
+{"at":"2026-11-15T23:52:12.671Z","actor":"claude","action":"status","card":"S-48","detail":"done -> draft: Requirements changed (v2: progress steps instead of todos), so it waits for your approval and Build."}
+{"at":"2026-11-15T23:53:31.960Z","actor":"user","action":"status","card":"S-48","detail":"draft -> approved"}
+{"at":"2026-11-15T23:53:33.843Z","actor":"user","action":"status","card":"S-48","detail":"approved -> queued"}
+{"at":"2026-11-15T23:53:48.776Z","actor":"claude","action":"status","card":"S-48","detail":"queued -> active"}
+{"at":"2026-11-15T23:56:19.129Z","actor":"claude","action":"checks","card":"S-48","detail":"8 of 8 passed"}
+{"at":"2026-11-15T23:56:25.984Z","actor":"claude","action":"comment","card":"S-48","detail":"Reqs 1-10 done (v2). New spill_progress tool: steps: [{text, done}] sets the list, done: [n] reports finished steps by number. Its reply gives the count, percentage and next step, and asks for smaller steps under 20. A Claude comment on the active spec with no step reported since its previous comment gets a reminder. Setting a spec active points to spill_progress. The card reads \"n of m steps\" / \"No progress yet\". spill_todos still works but is hidden from tools/list. Instructions, tool descriptions and both SPILL.md copies (Spill, Ascend) describe progress reporting. Verified on a board copy; 77 tests pass. Running Claude sessions get the new tool after their Spill MCP server restarts."}
+{"at":"2026-11-15T23:56:25.995Z","actor":"claude","action":"files","card":"S-48","detail":"changed src/store.ts, changed src/board.ts, changed src/tools.ts, changed src/mcp.ts, changed ui/main.ts, changed test/spill.test.ts, changed .spill/SPILL.md"}
+{"at":"2026-11-15T23:56:32.900Z","actor":"claude","action":"status","card":"S-48","detail":"active -> done: v2 shipped: progress steps with spill_progress."}
+{"at":"2026-11-16T09:02:45.984Z","actor":"claude","action":"update","card":"S-27","detail":"body"}
+{"at":"2026-11-16T09:02:46.001Z","actor":"claude","action":"status","card":"S-27","detail":"done -> draft: Req 8 changed (v3: done lines painted lowest), so it waits for your approval and Build."}
+{"at":"2026-11-24T12:12:56.932Z","actor":"claude","action":"update","card":"S-45","detail":"body"}
+{"at":"2026-11-24T12:12:56.942Z","actor":"claude","action":"status","card":"S-45","detail":"done -> draft: Requirements changed (v3: Open board for any spec with 2+ artboards, Previous/Next buttons in the single view), so it waits for your approval and Build."}
+{"at":"2026-11-24T12:14:37.251Z","actor":"user","action":"status","card":"S-45","detail":"draft -> approved"}
+{"at":"2026-11-24T12:14:38.619Z","actor":"user","action":"status","card":"S-45","detail":"approved -> queued"}
+{"at":"2026-11-24T12:14:44.763Z","actor":"claude","action":"status","card":"S-45","detail":"queued -> active"}
+{"at":"2026-11-24T12:14:56.842Z","actor":"user","action":"status","card":"S-27","detail":"draft -> approved"}
+{"at":"2026-11-24T12:14:57.687Z","actor":"user","action":"status","card":"S-27","detail":"approved -> queued"}
+{"at":"2026-11-24T12:16:09.327Z","actor":"claude","action":"files","card":"S-45","detail":"changed ui/main.ts, changed ui/app.css"}
+{"at":"2026-11-24T12:16:09.337Z","actor":"claude","action":"checks","card":"S-45","detail":"4 of 4 passed"}
+{"at":"2026-11-24T12:16:16.352Z","actor":"claude","action":"checks","card":"S-45","detail":"3 of 3 passed"}
+{"at":"2026-11-24T12:16:16.364Z","actor":"claude","action":"comment","card":"S-45","detail":"Reqs 12-13 done (v3). The Designs section shows \"Open board\" whenever a spec has 2+ artboards, not only with variants, and \"All designs\" shows in the single view on the same condition. The single view's bar has Previous, \"n of m\" and Next (replacing the small corner counter), disabled at the ends, stepping in the whole board's order (grouped by variant); the arrow keys use the same order. Checked on a board copy with 3 artboards on S-11."}
+{"at":"2026-11-24T12:16:16.382Z","actor":"claude","action":"status","card":"S-45","detail":"active -> done: v3 shipped: Open board for 2+ artboards, Previous/Next in the single view."}
+{"at":"2026-11-24T12:16:20.953Z","actor":"claude","action":"status","card":"S-27","detail":"queued -> active"}
+{"at":"2026-11-24T12:16:55.030Z","actor":"claude","action":"comment","card":"S-48","detail":"Fix found while building S-27: the comment reminder (req 8) compared millisecond timestamps, so a progress report in the same millisecond as the previous call still looked like \"no step reported\" (a flaky test caught it). It now uses a flag: a comment sets it, a progress report clears it. Tests pass on 5 runs in a row."}
+{"at":"2026-11-24T12:17:22.414Z","actor":"claude","action":"checks","card":"S-27","detail":"2 of 2 passed"}
+{"at":"2026-11-24T12:17:22.423Z","actor":"claude","action":"comment","card":"S-27","detail":"Req 8 v3 done. drawLines now has four layers, painted in order: lines into finished cards (done, rejected, replaced), every other line, the line into the active card (on top even while it is stalled or quiet; it only dashes while flowing), then the dots. Verified on a board copy. Lines into answered questions and recorded decisions stay in the middle layer as written; say if they should go to the bottom too."}
+{"at":"2026-11-24T12:17:22.431Z","actor":"claude","action":"files","card":"S-27","detail":"changed ui/main.ts"}
+{"at":"2026-11-24T12:17:22.444Z","actor":"claude","action":"status","card":"S-27","detail":"active -> done: v3 shipped: finished lines lowest, build line on top."}

@@ -150,10 +150,13 @@ export interface FileEntry {
   change: "new" | "changed" | "removed";
 }
 
-// S-48: Claude's todo list for the build in progress. Shown only as the card's todo progress bar.
+// S-48: Claude's progress steps for the build in progress (first called todos). Shown only as the
+// card's progress bar. `quiet` is set by Claude's comment on the spec and cleared by a progress
+// report, so a comment with no step reported since the one before gets a reminder (S-48 v2 req 8).
 export interface TodoList {
   at: string;
   items: { text: string; done: boolean }[];
+  quiet?: boolean;
 }
 
 export interface CheckRun {

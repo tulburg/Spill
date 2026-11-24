@@ -61,35 +61,6 @@
       }
     ]
   },
-  "S-45": {
-    "at": "2026-11-14T06:54:04.408Z",
-    "items": [
-      {
-        "text": "Design window URL that renders only the viewer",
-        "done": true
-      },
-      {
-        "text": "Open designs from the board in that window, one per spec",
-        "done": true
-      },
-      {
-        "text": "Native Tauri window: title, focus existing, close with project, Window menu",
-        "done": true
-      },
-      {
-        "text": "Browser fallback: named tab per spec",
-        "done": true
-      },
-      {
-        "text": "Esc closes the window; drafts kept",
-        "done": true
-      },
-      {
-        "text": "Check in browser and in the built app",
-        "done": true
-      }
-    ]
-  },
   "S-46": {
     "at": "2026-11-15T07:26:01.327Z",
     "items": [
@@ -144,15 +115,15 @@
       }
     ]
   },
-  "S-27": {
-    "at": "2026-11-15T19:09:28.418Z",
+  "S-48": {
+    "at": "2026-11-15T23:56:19.147Z",
     "items": [
       {
-        "text": "Paint flow lines after all other lines, dots last",
+        "text": "Code, instructions and tests (30 steps)",
         "done": true
       },
       {
-        "text": "Verify on a board copy",
+        "text": "Board copy: label and bar live",
         "done": true
       },
       {
@@ -160,5 +131,241 @@
         "done": true
       }
     ]
+  },
+  "S-45": {
+    "at": "2026-11-24T12:16:16.374Z",
+    "items": [
+      {
+        "text": "Read the Designs section code (thumbs, Open board)",
+        "done": true
+      },
+      {
+        "text": "Read the viewer bar code",
+        "done": true
+      },
+      {
+        "text": "Read stepViewer and arrow keys",
+        "done": true
+      },
+      {
+        "text": "Check vBoards order matches board order",
+        "done": true
+      },
+      {
+        "text": "Open board: show when 2+ artboards",
+        "done": true
+      },
+      {
+        "text": "Open board: keep variant previews as is",
+        "done": true
+      },
+      {
+        "text": "All designs button: confirm shown for 2+",
+        "done": true
+      },
+      {
+        "text": "Viewer bar: compute index and total",
+        "done": true
+      },
+      {
+        "text": "Add Previous button",
+        "done": true
+      },
+      {
+        "text": "Add counter n of m",
+        "done": true
+      },
+      {
+        "text": "Add Next button",
+        "done": true
+      },
+      {
+        "text": "Disable Previous on first",
+        "done": true
+      },
+      {
+        "text": "Disable Next on last",
+        "done": true
+      },
+      {
+        "text": "Hide nav for one artboard",
+        "done": true
+      },
+      {
+        "text": "Buttons call stepViewer",
+        "done": true
+      },
+      {
+        "text": "Check stepViewer keeps review note",
+        "done": true
+      },
+      {
+        "text": "Check snapshots use vBoards",
+        "done": true
+      },
+      {
+        "text": "Icons for prev and next",
+        "done": true
+      },
+      {
+        "text": "CSS for nav group",
+        "done": true
+      },
+      {
+        "text": "CSS disabled state",
+        "done": true
+      },
+      {
+        "text": "Typecheck and bundle",
+        "done": true
+      },
+      {
+        "text": "Run tests",
+        "done": true
+      },
+      {
+        "text": "Copy board to scratch",
+        "done": true
+      },
+      {
+        "text": "Add 3 artboards to a spec in the copy",
+        "done": true
+      },
+      {
+        "text": "Serve the copy",
+        "done": true
+      },
+      {
+        "text": "Check Open board shows for 3 artboards",
+        "done": true
+      },
+      {
+        "text": "Check Open board opens all three",
+        "done": true
+      },
+      {
+        "text": "Open artboard 2: counter 2 of 3",
+        "done": true
+      },
+      {
+        "text": "Next: 3 of 3, Next disabled",
+        "done": true
+      },
+      {
+        "text": "Previous back to 2 of 3",
+        "done": true
+      },
+      {
+        "text": "Unsent note kept after stepping",
+        "done": true
+      },
+      {
+        "text": "Screenshot the bar",
+        "done": true
+      },
+      {
+        "text": "Stop the test server",
+        "done": true
+      },
+      {
+        "text": "Record files",
+        "done": true
+      },
+      {
+        "text": "Record checks",
+        "done": true
+      },
+      {
+        "text": "Comment and set done",
+        "done": true
+      }
+    ],
+    "seen": "2026-11-24T12:16:09.345Z"
+  },
+  "S-27": {
+    "at": "2026-11-24T12:17:22.438Z",
+    "items": [
+      {
+        "text": "Read the line layering helper",
+        "done": true
+      },
+      {
+        "text": "Add a finished layer array",
+        "done": true
+      },
+      {
+        "text": "Route done, rejected, replaced lines to it",
+        "done": true
+      },
+      {
+        "text": "Route every active-card line to the top layer",
+        "done": true
+      },
+      {
+        "text": "Keep flow class only when flowing",
+        "done": true
+      },
+      {
+        "text": "Paint order: finished, plain, active, dots",
+        "done": true
+      },
+      {
+        "text": "Update the paint order comment",
+        "done": true
+      },
+      {
+        "text": "Bundle the UI",
+        "done": true
+      },
+      {
+        "text": "Run tests",
+        "done": true
+      },
+      {
+        "text": "Copy board to scratch",
+        "done": true
+      },
+      {
+        "text": "Serve the copy",
+        "done": true
+      },
+      {
+        "text": "Read the #lines layer order in the page",
+        "done": true
+      },
+      {
+        "text": "Check done lines come before green lines",
+        "done": true
+      },
+      {
+        "text": "Check the build line is last before dots",
+        "done": true
+      },
+      {
+        "text": "Stop the test server",
+        "done": true
+      },
+      {
+        "text": "Record files",
+        "done": true
+      },
+      {
+        "text": "Record checks",
+        "done": true
+      },
+      {
+        "text": "Comment and set done",
+        "done": true
+      },
+      {
+        "text": "Run tests again after any fix",
+        "done": true
+      },
+      {
+        "text": "Check the board for anything else active",
+        "done": false
+      }
+    ],
+    "seen": "2026-11-24T12:17:22.402Z"
   }
 }

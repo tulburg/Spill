@@ -53,7 +53,21 @@ interface Tool {
   inputSchema: { type: "object"; properties: Record<string, unknown>; required?: string[] };
   // A string is sent as text; content is sent as is (S-44: screenshots are images).
   run: (b: Board, a: any) => string | { content: object[] };
+  // Still callable but left out of tools/list (S-48 v2 req 10: spill_todos).
+  hidden?: boolean;
 }
+
+// S-48 v2 req 7: the reply to a progress report.
+function progressReply(id: string, items: { text: string; done: boolean }[]): string {
+  const done = items.filter((x) => x.done).length;
+  const next = items.findIndex((x) => !x.done);
+  let out = `${id}: ${done} of ${items.length} steps (${Math.round((done / items.length) * 100)}%).`;
+  out += next >= 0 ? ` Next: step ${next + 1}, ${items[next].text}. Report it with done: [${next + 1}] as soon as it is finished.` : " Every step is done.";
+  if (items.length < 20) out += ` Only ${items.length} steps: break the build into smaller steps (one edit, one test run, one check each; aim for about 1% of the build each, 30 to 100 steps) and send the full list again, so the user sees the bar move as you work.`;
+  return out;
+}
+
+const PROGRESS_NUDGE = (id: string) => `\nProgress: you have reported no step on ${id} since your last comment. Report the steps you finished with spill_progress (done: [step numbers]); comments do not move the progress bar.`;
 
 export const TOOLS: Tool[] = [
   {
@@ -129,8 +143,8 @@ export const TOOLS: Tool[] = [
     inputSchema: { type: "object", properties: { id: str, status: str, note: { ...str, description: "Optional comment added with the change" } }, required: ["id", "status"] },
     run: (b, a) => {
       const c = b.setStatus(a);
-      // S-48: the moment a build starts is when the todo list is due.
-      const todo = c.kind === "spec" && c.status === "active" ? `\nNext: record your todo list for this build with spill_todos (every item, each with done), before writing code, and send the full list again as you finish items. It drives the card's progress bar.` : "";
+      // S-48: the moment a build starts is when the progress steps are due.
+      const todo = c.kind === "spec" && c.status === "active" ? `\nNext: record this build's progress steps with spill_progress before writing code: small steps (one edit, one test run, one check each; about 1% of the build each, 30 to 100 steps). Then report each step right after finishing it with done: [step number]. It drives the card's progress bar.` : "";
       return `Moved ${summary(c)}${todo}`;
     },
   },
@@ -138,7 +152,10 @@ export const TOOLS: Tool[] = [
     name: "spill_comment",
     description: 'Add a comment to a card\'s thread. On an active spec, "Req 2 done" or "Reqs 1-3 done" moves its progress bar.',
     inputSchema: { type: "object", properties: { id: str, text: str }, required: ["id", "text"] },
-    run: (b, a) => `Commented on ${b.comment(a).id}`,
+    run: (b, a) => {
+      const c = b.comment(a);
+      return `Commented on ${c.id}${b.actor === "claude" && b.progressStale(c.id) ? PROGRESS_NUDGE(c.id) : ""}`;
+    },
   },
   {
     name: "spill_link",
@@ -249,18 +266,22 @@ export const TOOLS: Tool[] = [
     },
   },
   {
-    name: "spill_todos",
+    name: "spill_progress",
     description:
-      "Your todo list for the spec you are building (active). Record it right after setting the spec active, before writing code, then call again with the full list each time you finish an item (done: true), add one or reword one. It fills the left part of the card's progress bar; requirements met (\"Reqs 1-n done\") fill the right part. Each new build starts with an empty list. Todos are not shown anywhere else.",
+      "Report your progress through the spec you are building (active); it fills the left part of the card's progress bar as you work, so report often. Right after setting the spec active, before writing code, record the build as small steps (steps: [{text, done}]): one edit, one test run, one check each, about 1% of the build each, 30 to 100 steps for a typical build. Then, right after finishing each step, report it with done: [step number] (no need to resend the list). Send steps again to add, split or reword steps. Comments do not move the bar. Requirements met (\"Reqs 1-n done\") fill the right part. Each new build starts at 0. Steps are not shown anywhere else.",
     inputSchema: {
       type: "object",
-      properties: { id: str, items: { type: "array", items: { type: "object", properties: { text: str, done: { type: "boolean" } }, required: ["text"] } } },
-      required: ["id", "items"],
+      properties: { id: str, steps: { ...{ type: "array", items: { type: "object", properties: { text: str, done: { type: "boolean" } }, required: ["text"] } }, description: "The full list of steps; replaces the current one" }, done: { type: "array", items: { type: "integer" }, description: "Numbers (from 1) of the steps you just finished" } },
+      required: ["id"],
     },
-    run: (b, a) => {
-      const l = b.todos(a);
-      return `${a.id}: ${l.items.filter((x) => x.done).length} of ${l.items.length} todos done`;
-    },
+    run: (b, a) => progressReply(a.id, b.progress(a).items),
+  },
+  {
+    name: "spill_todos",
+    hidden: true,
+    description: "Old name of spill_progress.",
+    inputSchema: { type: "object", properties: { id: str, items: { type: "array", items: { type: "object", properties: { text: str, done: { type: "boolean" } }, required: ["text"] } }, done: { type: "array", items: { type: "integer" } } }, required: ["id"] },
+    run: (b, a) => progressReply(a.id, b.progress(a).items),
   },
   {
     name: "spill_reply",

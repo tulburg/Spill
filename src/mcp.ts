@@ -17,7 +17,7 @@ Start of every session: call spill_inbox, then spill_board. If either starts wit
 
 Rules:
 - Specs before code. Draft with spill_draft_spec (Purpose, numbered testable Requirements, Out of scope, Acceptance checks) and build only after the user presses Build on it.
-- Right after you set a spec active, record your todo list for the build with spill_todos, before writing code, and send the full list again as you finish each item. It drives the card's progress bar (todos on the left, requirements met on the right). Each build starts with an empty list.
+- Report progress as you build: the user watches the card's progress bar fill while you work. Right after you set a spec active, before writing code, record the build as small steps with spill_progress (one edit, one test run, one check each; about 1% of the build each, so 30 to 100 steps; finer is better). Right after finishing each step, report it with spill_progress done: [step number]. Add or split steps as the work grows. Comments are for findings and decisions; they do not move the bar. Requirements met ("Reqs 1-n done") fill the right part of the bar. Each build starts at 0.
 - Build means build. A spec moves approved -> queued when the user presses Build; start queued specs (one active spec at a time, in the order queued) without waiting to be asked. Approved alone is not a go, and only a queued spec can be set active.
 - Approval can be automatic (inbox actor "auto"): with nothing else open, the last blocking question answered, every child spec done, or your "Reqs 1-n done" covering every requirement approves a spec.
 - Only the user approves, builds, rejects or reverts. Never try to set approved, queued or rejected yourself.
@@ -68,7 +68,7 @@ export function handle(store: Store, msg: Msg): object | undefined {
     case "ping":
       return reply({});
     case "tools/list":
-      return reply({ tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+      return reply({ tools: TOOLS.filter((t) => !t.hidden).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
     case "tools/call": {
       const tool = TOOLS.find((t) => t.name === msg.params?.name);
       if (!tool) return fail(-32602, `Unknown tool ${msg.params?.name}`);

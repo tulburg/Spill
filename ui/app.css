@@ -1096,7 +1096,11 @@ button.fix:disabled { border-color: var(--border); color: var(--faint); cursor: 
 .dzv-item { display: flex; flex-direction: column; gap: 10px; }
 .dzv-cap { font-size: 28px; color: var(--muted); }
 .dzv-hint { position: absolute; left: 16px; bottom: 12px; font-size: 12px; color: var(--muted); pointer-events: none; }
-.dzv-pos { position: absolute; right: 328px; bottom: 12px; font-family: "Geist Mono", monospace; font-size: 11px; color: var(--muted); pointer-events: none; }
+.dzv-step { display: flex; align-items: center; margin-left: 4px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.dzv-step button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: none; background: none; font: inherit; font-size: 12px; color: var(--text-2); cursor: pointer; }
+.dzv-step button:hover:not(:disabled) { background: var(--canvas); color: var(--text); }
+.dzv-step button:disabled { color: var(--faint); cursor: default; }
+.dzv-stepn { padding: 0 8px; border-left: 1px solid var(--border); border-right: 1px solid var(--border); font-family: "Geist Mono", monospace; font-size: 11px; line-height: 26px; color: var(--muted); white-space: nowrap; }
 
 /* S-46: design review in the larger canvas */
 .dzv-body { flex: 1; min-height: 0; display: flex; position: relative; }

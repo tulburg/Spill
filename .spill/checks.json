@@ -178,13 +178,18 @@
     ]
   },
   "S-27": {
-    "at": "2026-11-15T19:09:28.393Z",
+    "at": "2026-11-24T12:17:22.414Z",
     "running": false,
     "results": [
       {
         "name": "Build line painted above every other line, dots on top",
         "pass": true,
-        "detail": "Board copy on :4791 with S-27 active: #lines children are 211 plain paths and dots in order, then the one flow path, then the circles. Reqs 1-7 code untouched."
+        "detail": "Board copy :4794 with S-27 active: the one flow path is the last path, then 77 circles"
+      },
+      {
+        "name": "Lines into finished cards painted lowest",
+        "pass": true,
+        "detail": "First 49 paths are lines into done/rejected/replaced cards; every other line follows them"
       }
     ]
   },
@@ -768,43 +773,23 @@
     ]
   },
   "S-45": {
-    "at": "2026-11-15T07:23:20.133Z",
+    "at": "2026-11-24T12:16:16.352Z",
     "running": false,
     "results": [
       {
-        "name": "Previews without variants; expand opens the design window",
+        "name": "3 artboards, no variants: Open board shows and opens all three",
         "pass": true,
-        "detail": "Unchanged row; expand now calls the window opener."
+        "detail": "Board copy :4793, S-11 with 3 artboards: section shows Open board; ?designs=S-11 shows 3 artboards on one canvas"
       },
       {
-        "name": "Variant previews; whole board",
+        "name": "Previous / Next with n of m, disabled at the ends",
         "pass": true,
-        "detail": "Board copy: Open designs opened the whole board with A and B side by side."
+        "detail": "2 of 3 -> Next -> 3 of 3 (Next disabled) -> Previous -> 2 of 3 -> 1 of 3 (Previous disabled)"
       },
       {
-        "name": "Design CSS isolated",
+        "name": "Unsent note kept while stepping",
         "pass": true,
-        "detail": "Unchanged shadow root rendering."
-      },
-      {
-        "name": "Native window per spec; reuse; close with project",
-        "pass": true,
-        "detail": "Test app: a native window per spec opened, was reused, and closed from the page. You confirmed in the app (D-40) that closing the project window closes its design windows and that the Window menu lists them."
-      },
-      {
-        "name": "Browser opens its own URL in a named tab",
-        "pass": true,
-        "detail": "From spill serve the board calls window.open('/?designs=S-54&view=board', 'spill-designs-S-54'); no modal."
-      },
-      {
-        "name": "Zoom, pan, arrows, Esc in the design window",
-        "pass": true,
-        "detail": "Viewer fills the window with the same controls; Esc closes the window (app: via the server; browser: window.close)."
-      },
-      {
-        "name": "Live edit shows without reload",
-        "pass": true,
-        "detail": "An MCP-style edit on the copy redrew the artboard in the open design window; an unsent comment survived a reload."
+        "detail": "\"half typed\" still in the box after Next and Previous. Checks 1-7 not rerun (that code is unchanged); 77 tests pass."
       }
     ]
   },
@@ -892,33 +877,48 @@
     ]
   },
   "S-48": {
-    "at": "2026-11-13T17:53:32.840Z",
+    "at": "2026-11-15T23:56:19.128Z",
     "running": false,
     "results": [
       {
-        "name": "1. Active spec with 4 todos, 1 done: left bar 25%, '1 of 4 todos' next to the reqs bar",
+        "name": "40 steps, 10 done: left bar 25%, \"10 of 40 steps\"",
         "pass": true,
-        "detail": "Board copy: label '1 of 4 todos | 0 of 7 reqs', todo fill width 25%."
+        "detail": "Board copy :4792"
       },
       {
-        "name": "2. Two bars on one line, 4px apart, 75% and 25%",
+        "name": "Bars on one line at 75% and 25%",
         "pass": true,
-        "detail": "Measured 173px and 58px with a 4px gap."
+        "detail": "172.5px and 57.5px"
       },
       {
-        "name": "3. Ticking todos fills the bar live, with no new Activity lines",
+        "name": "done: [11] fills the bar live, no Activity line",
         "pass": true,
-        "detail": "The card updated without a reload; events.jsonl line count unchanged (697). Unit test: spill_todos logs no event."
+        "detail": "11 of 40, 28%, events.jsonl unchanged (838 lines)"
       },
       {
-        "name": "4. An update build starts todos at 0 and keeps met requirements",
+        "name": "Reply has count, percent, next step; short list asked to split",
         "pass": true,
-        "detail": "Unit test: done, then back through approved/queued to active clears the todo list; 'Req 1 done' still counts."
+        "detail": "unit test"
       },
       {
-        "name": "5. No todo list yet shows 'No todo list yet'",
+        "name": "Comment with no step since last one gets the reminder",
         "pass": true,
-        "detail": "Board copy, before any todos were recorded."
+        "detail": "unit test"
+      },
+      {
+        "name": "Update build starts at 0, reqs kept",
+        "pass": true,
+        "detail": "unit test"
+      },
+      {
+        "name": "No steps: \"No progress yet\"",
+        "pass": true,
+        "detail": "Board copy :4792"
+      },
+      {
+        "name": "spill_todos still works, hidden from tools/list",
+        "pass": true,
+        "detail": "unit test"
       }
     ]
   },
