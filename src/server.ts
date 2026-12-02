@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { Board } from "./board";
 import { Designs } from "./designs";
 import { writeLog } from "./log";
-import type { Store } from "./store";
+import type { Brief, Store } from "./store";
 
 const UI_DIR = join(import.meta.dir, "..", "ui");
 const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")).version;
@@ -84,7 +84,7 @@ export async function startServer(store: Store, port = 4747) {
         .filter(([, snaps]) => (snaps as unknown[]).length),
     );
   // S-46: each spec's review feedback (pins, comments, reviews), for the viewer.
-  const feedbackSummary = () => Object.fromEntries(new Designs(store).list().map((s) => [s.spec, new Designs(store).feedback(s.spec)]));
+  const feedbackSummary = () => Object.fromEntries(new Designs(store).list().map((s) => [s.spec, new Designs(store, "user").feedback(s.spec)]));
   let timer: ReturnType<typeof setTimeout> | undefined;
   watch(store.dir, { recursive: true }, () => {
     clearTimeout(timer);
@@ -101,6 +101,11 @@ export async function startServer(store: Store, port = 4747) {
 
   const json = (data: unknown, status = 200) => Response.json(data, { status });
   const user = () => new Board(store, "user");
+  // S-55: brief files are paths under .spill/attachments/; the app gets each one's name and size too.
+  const attachDir = join(store.dir, "attachments");
+  const briefFiles = (v: unknown): string[] => (Array.isArray(v) ? v.map(String).filter((p) => dirname(p) === attachDir && existsSync(p)) : []);
+  const briefInfo = (b: Brief | null) =>
+    b && { text: b.text, files: b.files.map((path) => ({ path, name: path.split("/").pop() ?? path, size: existsSync(path) ? statSync(path).size : 0 })) };
   const act = async (req: Request, fn: (body: any) => unknown) => {
     try {
       const body = req.headers.get("content-type")?.includes("json") ? await req.json() : {};
@@ -149,7 +154,7 @@ export async function startServer(store: Store, port = 4747) {
       "/app.css": () => new Response(Bun.file(join(UI_DIR, "app.css"))),
       "/logo.svg": () => new Response(Bun.file(join(UI_DIR, "logo.svg")), { headers: { "content-type": "image/svg+xml" } }),
       "/app.js": async () => new Response(await bundle(), { headers: { "content-type": "text/javascript" } }),
-      "/api/board": () => json({ project: store.config().project, cards: store.all(), focus: store.focus(), checks: store.checks(), todos: store.todos(), files: store.files(), rejections: new Board(store, "user").rejections().map((r) => ({ id: r.card.id, reason: r.reason, at: r.at })), events: store.events().slice(-200), versions: Object.fromEntries(store.all().filter((c) => c.kind === "spec" && store.versions(c.id).length).map((c) => [c.id, new Board(store, "user").versions(c)])), messages: store.events().filter((e) => e.card === "-" && (e.action === "message" || e.action === "reply")), messageState: store.messageState(), root: dirname(store.dir), designs: designSummary(), feedback: feedbackSummary(), approvedDesigns: approvedSummary(), specVersions: Object.fromEntries(store.all().filter((c) => c.kind === "spec").map((c) => [c.id, new Board(store, "user").version(c)])) }),
+      "/api/board": () => json({ project: store.config().project, cards: store.all(), focus: store.focus(), checks: store.checks(), todos: store.todos(), files: store.files(), rejections: new Board(store, "user").rejections().map((r) => ({ id: r.card.id, reason: r.reason, at: r.at })), events: store.events().slice(-200), versions: Object.fromEntries(store.all().filter((c) => c.kind === "spec" && store.versions(c.id).length).map((c) => [c.id, new Board(store, "user").versions(c)])), messages: store.events().filter((e) => e.card === "-" && (e.action === "message" || e.action === "reply")), messageState: store.messageState(), root: dirname(store.dir), designs: designSummary(), feedback: feedbackSummary(), approvedDesigns: approvedSummary(), specVersions: Object.fromEntries(store.all().filter((c) => c.kind === "spec").map((c) => [c.id, new Board(store, "user").version(c)])), blank: new Board(store, "user").blank(), brief: briefInfo(store.brief()), briefDraft: briefInfo(store.briefDraft()) }),
       // S-45: one artboard's HTML, for the spec viewer's previews and larger canvas.
       "/api/designs/:spec/:id": (req) => {
         const { spec, id } = req.params;
@@ -173,6 +178,9 @@ export async function startServer(store: Store, port = 4747) {
       "/api/designs/:spec/pin": { POST: (req) => act(req, (b) => new Designs(store, "user").pin({ spec: req.params.spec, artboard: b.artboard, x: b.x, y: b.y, text: b.text })) },
       "/api/designs/:spec/comment": { POST: (req) => act(req, (b) => new Designs(store, "user").note({ spec: req.params.spec, variant: b.variant, text: b.text })) },
       "/api/designs/:spec/reply": { POST: (req) => act(req, (b) => new Designs(store, "user").reply({ spec: req.params.spec, pin: b.pin, comment: b.comment, text: b.text })) },
+      // S-46 req 15: change or drop an unsent note, and send the whole review at once.
+      "/api/designs/:spec/unsent": { POST: (req) => act(req, (b) => new Designs(store, "user").editUnsent({ spec: req.params.spec, pin: b.pin, comment: b.comment, reply: b.reply, text: b.text, remove: !!b.remove })) },
+      "/api/designs/:spec/send": { POST: (req) => act(req, () => new Designs(store, "user").sendReview(req.params.spec)) },
       // S-45: open (or bring forward) this spec's design window in the desktop app, or close it.
       "/api/designs-window": {
         POST: async (req) => {
@@ -207,7 +215,8 @@ export async function startServer(store: Store, port = 4747) {
         );
       },
       "/api/cards/:id/approve": {
-        POST: (req) => act(req, (b) => user().setStatus({ id: req.params.id, status: "approved", note: b.note || undefined })),
+        // S-29 v2: an alias of Build.
+        POST: (req) => act(req, (b) => user().build({ id: req.params.id, note: b.note || undefined })),
       },
       // S-29: same as `spill build S-n`.
       "/api/cards/:id/build": {
@@ -262,6 +271,28 @@ export async function startServer(store: Store, port = 4747) {
             const paths = files.map((f) => store.saveAttachment(String(f.name ?? "file"), Buffer.from(String(f.data ?? ""), "base64")));
             user().message(String(b.text ?? ""), paths, b.thread ? String(b.thread) : undefined);
           }),
+      },
+      // S-55: send the project brief (text and the paths of files already uploaded).
+      "/api/brief": { POST: (req) => act(req, (b) => user().sendBrief({ text: String(b.text ?? ""), files: briefFiles(b.files) })) },
+      // S-55: the unsent brief, saved as the user types; empty text and no files clears it.
+      "/api/brief/draft": {
+        POST: (req) =>
+          act(req, (b) => {
+            const files = briefFiles(b.files);
+            store.saveBriefDraft(String(b.text ?? "").trim() || files.length ? { text: String(b.text ?? ""), files } : null);
+          }),
+      },
+      // S-55: one file for the brief, sent as raw bytes (videos can be large), saved under attachments/.
+      "/api/brief/attach": {
+        POST: async (req) => {
+          try {
+            const name = new URL(req.url).searchParams.get("name") || "file";
+            const path = store.saveAttachment(name, new Uint8Array(await req.arrayBuffer()));
+            return json(briefInfo({ text: "", files: [path] })!.files[0]);
+          } catch (e) {
+            return json({ error: (e as Error).message }, 400);
+          }
+        },
       },
       // S-30: a saved message attachment, for thumbnails in thread cards.
       "/api/attachments/:name": (req) => {

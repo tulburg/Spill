@@ -454,8 +454,14 @@ fn open_designs(app: &AppHandle, root: &Path, spec: &str, view: &str, id: &str, 
     let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title(format!("{spec} designs, {name}"))
         .inner_size(1280.0, 860.0)
-        .min_inner_size(640.0, 420.0)
-        .build();
+        .min_inner_size(640.0, 420.0);
+    // S-45 req 14: the viewer's bar is the title bar, one row; the traffic lights sit at its left.
+    #[cfg(target_os = "macos")]
+    let built = built
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(16.0, 26.0));
+    let built = built.build();
     match built {
         Ok(_) => {
             state.0.lock().unwrap().designs.push(DesignWin { label, project, spec: spec.to_string() });

@@ -26,7 +26,13 @@ interface BoardData {
   feedback?: Record<string, DesignFeedback>;
   // S-47: each spec's approved design snapshots, with the index of the version that was approved (-1: none yet).
   approvedDesigns?: Record<string, SnapRef[]>;
+  // S-55: the project brief: blank until the board has a card or a brief; the sent brief and the unsent draft.
+  blank?: boolean;
+  brief?: BriefData | null;
+  briefDraft?: BriefData | null;
 }
+type BriefFile = { path: string; name: string; size: number };
+type BriefData = { text: string; files: BriefFile[] };
 
 interface Node {
   card: Card;
@@ -76,7 +82,7 @@ const ICON = {
 const SECTION_COLORS = [1, 2, 3, 4, 5, 6].map((n) => `var(--sec-${n})`);
 const SPEC_STATUS_LABEL: Record<string, string> = {
   draft: "Draft",
-  discussing: "Needs your approval",
+  discussing: "Needs your Build",
   approved: "Approved",
   queued: "Queued",
   active: "Claude building",
@@ -226,11 +232,11 @@ function latestLine(c: Card): HTMLElement | null {
 // A spec that just went from active to done shows a check in the panel for a moment.
 let prevActive = new Set<string>();
 let justDone: { id: string; until: number } | null = null;
-// S-4: specs approved while the app is open get one certifying sweep.
+// S-4: specs built (approved and queued in one press, S-29 v2) while the app is open get one certifying sweep.
 let prevApproved: Set<string> | null = null;
 const certified = new Map<string, number>();
 function trackApproved() {
-  const now = new Set(data.cards.filter((c) => c.kind === "spec" && c.status === "approved").map((c) => c.id));
+  const now = new Set(data.cards.filter((c) => c.kind === "spec" && ["approved", "queued"].includes(c.status)).map((c) => c.id));
   if (prevApproved)
     for (const id of now)
       if (!prevApproved.has(id)) {
@@ -537,8 +543,8 @@ function rejectionsPanel(): HTMLElement | null {
   );
 }
 
-// The spotlight lives in the bottom-left panel, above recent decisions.
-// S-28: specs waiting on the user's approval, unblocked ones first, oldest first.
+// The spotlight lives in the bottom-left panel. S-31 v2: decisions are not shown there.
+// S-28 / S-29 v2: specs waiting for the user's Build, unblocked ones first, oldest first.
 const statusSince = (c: Card) => lastStatusEvent(c)?.at ?? firstEvent(c.id)?.at ?? "";
 // Specs already showing in the spotlight are not listed again in the groups below it.
 function inSpotlight(): Set<string> {
@@ -550,11 +556,9 @@ function pendingSpecs(): Card[] {
   const blockers = (c: Card) => waitsOn(c).filter((q) => q.kind === "question");
   const shown = inSpotlight();
   const pending = data.cards
-    .filter((c) => c.kind === "spec" && ["draft", "discussing"].includes(c.status) && !shown.has(c.id))
+    .filter((c) => c.kind === "spec" && ["draft", "discussing", "approved"].includes(c.status) && !shown.has(c.id))
     .sort((a, b) => Number(blockers(a).length > 0) - Number(blockers(b).length > 0) || since(a).localeCompare(since(b)));
-  // S-29 req 10: approved specs waiting for Build come after the unapproved ones.
-  const ready = data.cards.filter((c) => c.kind === "spec" && c.status === "approved" && !shown.has(c.id)).sort((a, b) => since(a).localeCompare(since(b)));
-  return [...pending, ...ready];
+  return pending;
 }
 function pendingGroup(): HTMLElement | null {
   const since = statusSince;
@@ -570,10 +574,10 @@ function pendingGroup(): HTMLElement | null {
       const at = since(c);
       return h(
         "div",
-        { class: `item pend${c.status === "approved" ? " ready" : q.length ? " blocked" : ""}`, onmouseenter: () => focus([c.id]), onmouseleave: unfocus, onclick: () => panTo(c.id) },
+        { class: `item pend${q.length ? " blocked" : ""}`, onmouseenter: () => focus([c.id]), onmouseleave: unfocus, onclick: () => panTo(c.id) },
         h("span", { class: "id" }, c.id),
         h("span", { class: "t" }, c.title),
-        c.status === "approved" ? h("span", { class: "a ready" }, "Ready to build") : q.length ? h("span", { class: "a q" }, svg(ICON.lock), q[0].id) : at ? h("span", { class: "a" }, ago(at).replace(" ago", "")) : null,
+        q.length ? h("span", { class: "a q" }, svg(ICON.lock), q[0].id) : at ? h("span", { class: "a" }, ago(at).replace(" ago", "")) : null,
       );
     }),
   );
@@ -599,7 +603,6 @@ function queuedSpecs(): Card[] {
 function builtSpecs(): Card[] {
   return data.cards.filter((c) => c.kind === "spec" && c.status === "done").sort((a, b) => statusSince(b).localeCompare(statusSince(a)));
 }
-const decisionCards = () => data.cards.filter((c) => c.kind === "decision").sort((a, b) => num(b.id) - num(a.id));
 const openQuestions = () => data.cards.filter((c) => c.kind === "question" && c.status === "open" && redirectNote(c) === null);
 
 function upNextGroup(): HTMLElement | null {
@@ -625,32 +628,6 @@ function lastBuiltGroup(): HTMLElement | null {
     }),
   );
 }
-function decisionsGroup(): HTMLElement | null {
-  const decisions = decisionCards();
-  if (!decisions.length) return null;
-  return h(
-    "div",
-    { class: "group" },
-    // S-12 req 4: All opens the decisions log (S-7).
-    h("div", { class: "hd" }, h("b", {}, "Recent decisions"), h("button", { class: "link", onclick: () => openSearch(null, "D-") }, `All ${decisions.length}`)),
-    decisions.slice(0, 3).map((d) => {
-      const e = firstEvent(d.id);
-      return h(
-        "div",
-        {
-          class: "item",
-          onmouseenter: () => focus([d.id, ...changedBy(d)]),
-          onmouseleave: unfocus,
-          onclick: () => openSheet(d.id, true),
-        },
-        h("span", { class: "id" }, d.id),
-        h("span", { class: "t" }, d.title),
-        e ? h("span", { class: "a" }, ago(e.at).replace(" ago", "")) : null,
-      );
-    }),
-  );
-}
-
 const CHIP = {
   rejected: `<svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="none" stroke="var(--red-text)" stroke-width="1.4"/><path d="M4.2 4.2l3.6 3.6M7.8 4.2l-3.6 3.6" stroke="var(--red-text)" stroke-width="1.4" stroke-linecap="round"/></svg>`,
   held: `<svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.6" fill="none" stroke="var(--amber)" stroke-width="1.6"/><path d="M4.6 4v4M7.4 4v4" stroke="var(--amber-text)" stroke-width="1.4" stroke-linecap="round"/></svg>`,
@@ -660,7 +637,6 @@ const CHIP = {
   pending: `<svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="var(--amber-text)" stroke-width="1.4" stroke-dasharray="2 1.6"/></svg>`,
   queued: `<svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 2.5l4 3.5-4 3.5M7 2.5l3 3.5-3 3.5" fill="none" stroke="var(--text-2)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   built: `<svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="var(--green-strong)"/><path d="M3.8 6.2l1.5 1.5 3-3.2" fill="none" stroke="var(--on-color)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  decision: `<svg width="12" height="12" viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.5" transform="rotate(45 6 6)" fill="none" stroke="var(--teal-text)" stroke-width="1.4"/></svg>`,
 };
 
 // S-31: one chip per group with something in it, at the top of the panel; collapsed, it is the whole panel.
@@ -686,8 +662,6 @@ function countsRow(): HTMLElement {
     pendingSpecs().length ? chip("pend", CHIP.pending, pendingSpecs().length, "Pending approval") : null,
     queuedSpecs().length ? chip("queued", CHIP.queued, queuedSpecs().length, "Up next: queued to build") : null,
     builtSpecs().length ? chip("built", CHIP.built, builtSpecs().length, "Built") : null,
-    // Collapsed, the row shows only what needs attention; decisions stay in the open panel.
-    !panelCollapsed && decisionCards().length ? chip("dec", CHIP.decision, decisionCards().length, "Decisions") : null,
   ];
   return h(
     "div",
@@ -831,11 +805,10 @@ function specActions(c: Card, draft?: () => string): HTMLElement | null {
   if (!["draft", "discussing", "approved", "queued"].includes(c.status)) return null;
   const wrap = h("div", { class: "actions-wrap", style: "display:flex;flex-direction:column;gap:6px" });
   const err = h("div", { class: "err" });
-  // S-29: once approved, Approve becomes Build; Reject stays on approved and queued specs.
-  const building = c.status === "approved";
-  const approve = h("button", { class: "btn primary" }, building ? "Build" : "Approve") as HTMLButtonElement;
+  // S-29 v2 (D-45): one button, Build, approves and queues; Reject stays until the build starts.
+  const approve = h("button", { class: "btn primary" }, "Build") as HTMLButtonElement;
   const reject = h("button", { class: "btn danger" }, "Reject") as HTMLButtonElement;
-  // S-21: open questions must be answered before approval.
+  // S-21: open questions must be answered before Build.
   const openQs = waitsOn(c).filter((b) => b.kind === "question");
   if (openQs.length) {
     approve.disabled = true;
@@ -843,7 +816,7 @@ function specActions(c: Card, draft?: () => string): HTMLElement | null {
   }
   approve.onclick = async () => {
     approve.disabled = reject.disabled = true;
-    const e = await post(`/api/cards/${c.id}/${building ? "build" : "approve"}`, {});
+    const e = await post(`/api/cards/${c.id}/build`, {});
     if (e) {
       err.textContent = e;
       approve.disabled = reject.disabled = false;
@@ -897,7 +870,7 @@ function specActions(c: Card, draft?: () => string): HTMLElement | null {
   wrap.append(
     h("div", { class: "actions" }, c.status === "queued" ? null : approve, reject),
     ...(openQs.length
-      ? [h("div", { class: "gate" }, "Answer ", openQs.flatMap((q, i) => [i ? (i === openQs.length - 1 ? " and " : ", ") : "", h("button", { class: "qid", onclick: () => panTo(q.id) }, q.id)]), " to approve")]
+      ? [h("div", { class: "gate" }, "Answer ", openQs.flatMap((q, i) => [i ? (i === openQs.length - 1 ? " and " : ", ") : "", h("button", { class: "qid", onclick: () => panTo(q.id) }, q.id)]), " to build")]
       : []),
     err,
   );
@@ -911,7 +884,7 @@ function revertNote(c: Card): { reason: string; at: string } | null {
   if (c.kind !== "spec" || !["draft", "discussing"].includes(c.status)) return null;
   const evs = data.events.filter((e) => e.card === c.id && e.action === "status");
   const i = evs.findLastIndex((e) => /\(reverted\)/.test(e.detail ?? ""));
-  if (i < 0 || evs.slice(i + 1).some((e) => /-> approved/.test(e.detail ?? ""))) return null;
+  if (i < 0 || evs.slice(i + 1).some((e) => /-> (approved|queued)/.test(e.detail ?? ""))) return null;
   return { reason: (evs[i].detail ?? "").replace(/^.*?\(reverted\):?\s*/, ""), at: evs[i].at };
 }
 
@@ -1007,14 +980,24 @@ function specFacts(c: Card): HTMLElement[] {
   }
   return [];
 }
-// S-29 req 7: who or what approved the spec, and when Build was pressed.
+// S-29 v2 req 7: what settled the spec ("Ready: all questions answered"), and who pressed Build.
+function readyNote(c: Card): string | null {
+  const evs = data.events.filter((e) => e.card === c.id && (e.action === "status" || e.action === "ready"));
+  const r = evs.findLast((e) => e.action === "ready");
+  if (!r || evs.slice(evs.indexOf(r) + 1).some((e) => e.action === "status" && !/-> queued/.test(e.detail ?? ""))) return null;
+  return (r.detail ?? "").replace(/^Ready to build: /, "Ready: ");
+}
 function approvalNote(c: Card): string | null {
   const evs = data.events.filter((e) => e.card === c.id && e.action === "status");
+  const ready = readyNote(c);
+  if (c.status === "queued") {
+    const q = evs.findLast((e) => /-> queued/.test(e.detail ?? ""));
+    if (q) return `${ready ? `${ready}. ` : ""}Built by you, ${ago(q.at)}`;
+  }
+  // A card left approved by v1 of S-29.
   const a = evs.findLast((e) => /-> approved/.test(e.detail ?? ""));
-  if (!a) return null;
-  const by = a.actor === "auto" ? `Auto-approved, ${(a.detail ?? "").match(/\(auto: ([^)]+)\)/)?.[1] ?? "requirements met"}` : "Approved by you";
-  const q = c.status === "queued" ? evs.findLast((e) => /-> queued/.test(e.detail ?? "")) : undefined;
-  return q ? `${by}; Build ${ago(q.at)}` : `${by}, ${ago(a.at)}`;
+  if (c.status === "approved" && a) return `${a.actor === "auto" ? "Auto-approved" : "Approved by you"}, ${ago(a.at)}; press Build`;
+  return ready;
 }
 function specCard(c: Card): HTMLElement {
   const isNewDraft = c.status === "draft" && isNew(c);
@@ -1050,16 +1033,17 @@ function specCard(c: Card): HTMLElement {
   if (since) foot = `Started ${ago(since)}`;
   if (st && c.status === "rejected" && st.actor === "user") foot = `Rejected by you, ${ago(st.at)}`;
   if (["approved", "queued"].includes(c.status)) foot = approvalNote(c) ?? foot;
+  else if (["draft", "discussing"].includes(c.status) && !waitsOn(c).some((q) => q.kind === "question")) foot = readyNote(c) ?? foot;
   if (rev) foot = `Reverted by you, ${ago(rev.at)}`;
   const boards = designBoards(c);
 
   return h(
     "div",
     {
-      class: `card spec s-${c.status}${stalledOn(c).length ? " held" : quietFor(c) ? " quiet" : updateOf(c) ? " upd" : ""}${c.status === "queued" ? " s-approved" : ""}${c.status === "approved" && certifying(c.id) ? " certify" : ""}${isNewDraft ? " is-new" : ""}${Date.now() - (entered.get(c.id) ?? 0) < 600 ? " entering" : ""}${spotClass(c)}`,
+      class: `card spec s-${c.status}${stalledOn(c).length ? " held" : quietFor(c) ? " quiet" : updateOf(c) ? " upd" : ""}${c.status === "queued" ? " s-approved" : ""}${["approved", "queued"].includes(c.status) && certifying(c.id) ? " certify" : ""}${isNewDraft ? " is-new" : ""}${Date.now() - (entered.get(c.id) ?? 0) < 600 ? " entering" : ""}${spotClass(c)}`,
       "data-id": c.id,
       // A redraw mid-sweep continues it rather than restarting.
-      style: active ? phase(2400) : c.status === "approved" && certifying(c.id) ? `--cd:-${Date.now() - certified.get(c.id)!}ms` : undefined,
+      style: active ? phase(2400) : ["approved", "queued"].includes(c.status) && certifying(c.id) ? `--cd:-${Date.now() - certified.get(c.id)!}ms` : undefined,
       onmouseenter: isNewDraft ? () => markSeen(c.id) && setTimeout(render, 0) : undefined,
     },
     spotTag(c),
@@ -1691,6 +1675,7 @@ interface DReply {
   by: "user" | "claude";
   text: string;
   at: string;
+  unsent?: boolean;
 }
 interface DPin {
   n: number;
@@ -1701,6 +1686,7 @@ interface DPin {
   at: string;
   replies: DReply[];
   resolved?: string;
+  unsent?: boolean;
 }
 interface DNote {
   id: string;
@@ -1709,6 +1695,7 @@ interface DNote {
   at: string;
   replies: DReply[];
   resolved?: string;
+  unsent?: boolean;
 }
 interface DesignFeedback {
   pins: DPin[];
@@ -1719,20 +1706,23 @@ interface DesignFeedback {
 }
 const feedbackOf = (spec: string): DesignFeedback => data.feedback?.[spec] ?? { pins: [], notes: [], reviews: {}, pinKey: {} };
 const keyOfBoard = (spec: string, a: Artboard) => (variantsIn(vBoards(spec)).includes(a.variant) ? a.variant : "");
-// S-46: true while a spec has designs and its design question has not chosen one: Approve waits.
+// S-46: true while a spec has designs and its design question has not chosen one: Build waits.
 
 // Drafts live outside the DOM so live redraws keep the text, the focus and the caret.
 let review: {
   sel: string;
   comment: string;
   pin: { ab: string; x: number; y: number; text: string } | null;
-  focus: "" | "comment" | "pin" | "reason";
+  focus: "" | "comment" | "pin" | "reason" | "edit";
   active: number;
   err: string;
+  // S-46 v5: the comment box shows after the title row's Comment button; edit is an unsent note being changed.
+  commenting?: boolean;
+  edit?: { pin?: number; comment?: string; text: string } | null;
 } = { sel: "", comment: "", pin: null, focus: "", active: 0, err: "" };
 
 // A textarea bound to a review draft: grows with its text, keeps focus over redraws.
-function draftBox(kind: "comment" | "pin" | "reason", placeholder: string, get: () => string, set: (v: string) => void, onsend: () => void, rows = 1): HTMLTextAreaElement {
+function draftBox(kind: "comment" | "pin" | "reason" | "edit", placeholder: string, get: () => string, set: (v: string) => void, onsend: () => void, rows = 1): HTMLTextAreaElement {
   const input = h("textarea", { rows, placeholder }) as HTMLTextAreaElement;
   input.value = get();
   const grow = () => {
@@ -1757,6 +1747,8 @@ function draftBox(kind: "comment" | "pin" | "reason", placeholder: string, get: 
       e.preventDefault();
       e.stopPropagation();
       if (kind === "pin") review.pin = null;
+      if (kind === "edit") review.edit = null;
+      if (kind === "comment" && !review.comment.trim()) review.commenting = false;
       saveDraft();
       review.focus = "";
       input.blur();
@@ -1792,9 +1784,50 @@ async function sendComment(spec: string, key: string) {
   const text = review.comment;
   if (!text.trim()) return;
   review.comment = "";
+  review.commenting = false;
+  review.focus = "";
   render();
-  if (!(await reviewPost(spec, "comment", { variant: key, text }))) review.comment = text;
+  if (!(await reviewPost(spec, "comment", { variant: key, text }))) ((review.comment = text), (review.commenting = true));
   saveDraft();
+}
+
+// S-46 v5: change or drop an unsent note, and send the whole review.
+async function saveEdit(spec: string) {
+  const e = review.edit;
+  if (!e || !e.text.trim()) return;
+  review.edit = null;
+  review.focus = "";
+  if (!(await reviewPost(spec, "unsent", { pin: e.pin, comment: e.comment, text: e.text }))) review.edit = e;
+  render();
+}
+async function removeUnsent(spec: string, target: { pin?: number; comment?: string }) {
+  await reviewPost(spec, "unsent", { ...target, remove: true });
+}
+let reviewSending = false;
+async function sendReview(spec: string) {
+  if (reviewSending) return;
+  reviewSending = true;
+  render();
+  await reviewPost(spec, "send", {});
+  reviewSending = false;
+  render();
+}
+function unsentIn(fb: DesignFeedback): number {
+  return [...fb.pins, ...fb.notes].reduce((n, x) => n + (x.unsent ? 1 : 0) + x.replies.filter((r) => r.unsent).length, 0);
+}
+// The meta line of a note: "Not sent" with Edit and Remove while it waits in the review.
+function unsentRow(spec: string, target: { pin?: number; comment?: string }, text: string): HTMLElement {
+  return h(
+    "div",
+    { class: "dzr-meta unsent" },
+    h("span", { class: "ns" }, "Not sent"),
+    h("button", { class: "lnk", onclick: (e: Event) => (e.stopPropagation(), (review.edit = { ...target, text }), (review.focus = "edit"), render()) }, "Edit"),
+    h("button", { class: "lnk", onclick: (e: Event) => (e.stopPropagation(), removeUnsent(spec, target)) }, "Remove"),
+  );
+}
+function editBox(spec: string): HTMLElement {
+  const e = review.edit!;
+  return h("div", { class: "reason comment", onclick: (ev: Event) => ev.stopPropagation() }, draftBox("edit", "Note", () => e.text, (v) => (e.text = v), () => saveEdit(spec), 2));
 }
 
 const CHECK_ICON = `<svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 5.2l2 2 4-4.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
@@ -1814,7 +1847,7 @@ function pinsOn(spec: string, a: Artboard, interactive: boolean): HTMLElement[] 
       h(
         "button",
         {
-          class: `dzv-pin${p.resolved ? " resolved" : ""}${review.active === p.n ? " on" : ""}`,
+          class: `dzv-pin${p.resolved ? " resolved" : ""}${p.unsent ? " unsent" : ""}${review.active === p.n ? " on" : ""}`,
           style: `left:${p.x}px;top:${p.y}px`,
           title: p.text,
           onclick: (e: Event) => {
@@ -1845,7 +1878,7 @@ function pinsOn(spec: string, a: Artboard, interactive: boolean): HTMLElement[] 
 }
 
 // The panel beside the canvas: pins and comments, then a comment box. Sign-off is the design question (S-46).
-function reviewPanel(spec: string, key: string, mode: "one" | "board"): HTMLElement {
+function reviewPanel(spec: string, key: string, mode: "one" | "board"): HTMLElement | null {
   const fb = vFeedback(spec);
   const boards = vBoards(spec);
   const variants = variantsIn(boards);
@@ -1865,34 +1898,60 @@ function reviewPanel(spec: string, key: string, mode: "one" | "board"): HTMLElem
     head.append(h("div", { class: "dzr-sub" }, `As approved${ref ? ` ${ago(ref.at)}` : ""}.`));
   }
 
-  const replies = (rs: DReply[]) => (rs.length ? h("div", { class: "dzr-replies" }, rs.map((x) => h("div", { class: "dzr-reply" }, h("div", {}, x.text), h("div", { class: "dzr-meta" }, `${x.by === "claude" ? "Claude" : "You"}, ${ago(x.at)}`)))) : null);
+  const replies = (rs: DReply[]) => (rs.length ? h("div", { class: "dzr-replies" }, rs.map((x) => h("div", { class: "dzr-reply" }, h("div", {}, x.text), h("div", { class: "dzr-meta" }, x.unsent ? "You, not sent" : `${x.by === "claude" ? "Claude" : "You"}, ${ago(x.at)}`)))) : null);
   const items = [
     ...fb.pins.filter((p) => (fb.pinKey[p.n] ?? "") === key).map((p) => ({ at: p.at, el: pinItem(spec, p, boards, replies) })),
     ...fb.notes
       .filter((n) => n.variant === key)
       .map((n) => ({
         at: n.at,
-        el: h("div", { class: "dzr-item" }, h("span", { class: "dzr-badge note" }, svg(NOTE_ICON)), h("div", { class: "dzr-text" }, h("div", {}, n.text), h("div", { class: "dzr-meta" }, `You, ${ago(n.at)}, on ${where}`), replies(n.replies))),
+        el: h(
+          "div",
+          { class: `dzr-item${n.unsent ? " unsent" : ""}` },
+          h("span", { class: "dzr-badge note" }, svg(NOTE_ICON)),
+          h(
+            "div",
+            { class: "dzr-text" },
+            review.edit?.comment === n.id ? editBox(spec) : h("div", {}, n.text),
+            n.unsent ? unsentRow(spec, { comment: n.id }, n.text) : h("div", { class: "dzr-meta" }, `You, ${ago(n.at)}, on ${where}`),
+            replies(n.replies),
+          ),
+        ),
       })),
   ].sort((a, b) => a.at.localeCompare(b.at));
   const list = h(
     "div",
     { class: "dzr-list" },
-    items.length ? items.map((x) => x.el) : h("div", { class: "dzr-empty" }, readOnly ? "No notes on this version." : `No notes yet. ${tool === "comment" ? "Click" : "Shift+click"} a spot on an artboard to pin one.`),
+    items.map((x) => x.el),
   );
+  // S-46 req 16: no panel until the review has a note, or the Comment button opened the comment box.
+  if (!items.length && !(review.commenting && !readOnly)) return null;
   // Keep the list where it was scrolled; the frame callback runs once it is mounted, before paint.
   const listTop = document.querySelector(".dzr-list")?.scrollTop ?? 0;
   if (listTop) requestAnimationFrame(() => (list.scrollTop = listTop));
 
   if (readOnly) return h("div", { class: "dzr" }, head, list, h("div", { class: "dzr-foot" }, h("div", { class: "hint" }, "Read only. Pins and comments are added on the current design.")));
-  const box = draftBox("comment", `Comment on ${where}`, () => review.comment, (v) => (review.comment = v), () => sendComment(spec, key));
-  const foot = h(
-    "div",
-    { class: "dzr-foot" },
-    h("div", { class: "reason comment" }, box),
-    review.err ? h("div", { class: "err" }, review.err) : null,
-    h("div", { class: "hint" }, pinHint()),
-  );
+  const box = review.commenting ? draftBox("comment", `Comment on ${where}`, () => review.comment, (v) => (review.comment = v), () => sendComment(spec, key)) : null;
+  // S-46 req 15: everything unsent goes to Claude together.
+  const unsent = unsentIn(feedbackOf(spec));
+  const foot =
+    box || unsent || review.err
+      ? h(
+          "div",
+          { class: "dzr-foot" },
+          box ? h("div", { class: "reason comment" }, box) : null,
+          review.err ? h("div", { class: "err" }, review.err) : null,
+          unsent
+            ? h(
+                "div",
+                { class: "dzr-send" },
+                h("span", { class: "hint" }, "Not sent to Claude yet"),
+                h("span", { class: "sp" }),
+                h("button", { class: "btn primary sm", disabled: reviewSending ? "" : undefined, title: "Send review (Cmd+Enter)", onclick: () => sendReview(spec) }, reviewSending ? "Sending" : `Send review (${unsent})`),
+              )
+            : null,
+        )
+      : null;
   return h("div", { class: "dzr" }, head, list, foot);
 }
 
@@ -1902,7 +1961,7 @@ function pinItem(spec: string, p: DPin, boards: Artboard[], replies: (rs: DReply
   return h(
     "div",
     {
-      class: `dzr-item${p.resolved ? " resolved" : ""}${review.active === p.n ? " on" : ""}`,
+      class: `dzr-item${p.resolved ? " resolved" : ""}${p.unsent ? " unsent" : ""}${review.active === p.n ? " on" : ""}`,
       "data-pin": p.n,
       onclick: () => {
         review.active = review.active === p.n ? 0 : p.n;
@@ -1915,8 +1974,8 @@ function pinItem(spec: string, p: DPin, boards: Artboard[], replies: (rs: DReply
     h(
       "div",
       { class: "dzr-text" },
-      h("div", { class: "t" }, p.text),
-      h("div", { class: "dzr-meta" }, p.resolved ? `Resolved, ${ago(p.resolved)}` : `You, ${ago(p.at)}${many && ab ? `, on ${ab.title}` : ""}`),
+      review.edit?.pin === p.n ? editBox(spec) : h("div", { class: "t" }, p.text),
+      p.unsent ? unsentRow(spec, { pin: p.n }, p.text) : h("div", { class: "dzr-meta" }, p.resolved ? `Resolved, ${ago(p.resolved)}` : `You, ${ago(p.at)}${many && ab ? `, on ${ab.title}` : ""}`),
       replies(p.replies),
     ),
   );
@@ -2019,7 +2078,7 @@ window.addEventListener("blur", () => shiftPin(false));
 
 // S-46 req 14: the hint names the current tool.
 function pinHint() {
-  return tool === "comment" ? "Click to pin a note, V for pointer" : "Shift+click to pin a note, C for comment tool";
+  return tool === "comment" ? "Click to pin, V for pointer" : "Shift+click to pin, C to comment";
 }
 
 function closeViewer() {
@@ -2156,7 +2215,7 @@ function viewerPanel(): HTMLElement | null {
   world.style.transform = `translate(${v.x}px, ${v.y}px) scale(${z0})`;
   world.style.setProperty("--iz", String(1 / z0));
 
-  const stage = h("div", { class: `dzv-stage${!readOnly ? " can-pin" : ""}` }, world, h("div", { class: "dzv-hint" }, readOnly ? "Read only. Drag to pan, pinch or Cmd scroll to zoom, Esc to close" : one ? `${pinHint()}, drag to pan, pinch or Cmd scroll to zoom, arrows to step, Esc to close` : `${pinHint()}, ${variants.length ? "click a variant to see its notes, " : ""}double-click an artboard to focus it, Esc to close`));
+  const stage = h("div", { class: `dzv-stage${!readOnly ? " can-pin" : ""}` }, world, h("div", { class: "dzv-hint" }, readOnly ? "Read only. Drag to pan, Cmd+scroll to zoom, Esc to close" : one ? `${pinHint()}, Drag to pan, Cmd+scroll to zoom, Arrows to step, Esc to close` : `${pinHint()}, ${variants.length ? "Click to pick a variant, " : ""}Double-click to focus, Esc to close`));
   // Drag pans; a click without a drag drops a pin (one artboard) or picks a variant (whole board).
   // Pinch, Cmd or Ctrl scroll zooms at the pointer; plain scroll pans.
   let drag: { x: number; y: number; vx: number; vy: number; moved: boolean; target: HTMLElement } | null = null;
@@ -2224,6 +2283,7 @@ function viewerPanel(): HTMLElement | null {
     { passive: false },
   );
 
+  const titleDrag = DESIGN_WIN && IN_APP ? { "data-tauri-drag-region": "" } : {};
   return h(
     "div",
     // The fade-in plays when the viewer opens, not on every update while it stays open.
@@ -2233,17 +2293,20 @@ function viewerPanel(): HTMLElement | null {
       { class: "dzv" },
       h(
         "div",
-        { class: "dzv-bar" },
-        h("span", { class: "dzv-id" }, v.spec),
+        // S-45 req 14: in the app's design window this bar is the title bar (drag it to move the window).
+        { class: "dzv-bar", ...titleDrag },
+        h("span", { class: "dzv-id", ...titleDrag }, v.spec),
         one && one.variant && variants.length ? h("span", { class: "dz-letter" }, one.variant) : null,
-        h("span", { class: "dzv-title" }, one ? one.title : "All designs"),
-        one ? h("span", { class: "dzv-size" }, `${one.width.replace("px", "")} x ${one.height.replace("px", "")}`) : null,
+        h("span", { class: "dzv-title", ...titleDrag }, one ? one.title : "All designs"),
+        one ? h("span", { class: "dzv-size", ...titleDrag }, `${one.width.replace("px", "")} x ${one.height.replace("px", "")}`) : null,
         // S-47: an approved snapshot says so, with a way back to today's design.
         readOnly ? h("span", { class: "dzv-lock" }, svg(LOCK_ICON), ref && ref.version >= 0 ? `${snapLabel(ref)}, approved ${ago(ref.at)}` : `Approved ${ref ? ago(ref.at) : ""}`.trim()) : null,
         boards.length > 1 ? h("button", { class: "dzv-back", onclick: () => openViewer(v.spec, "board", undefined, true) }, svg(BOARD_ICON), "All designs") : null,
         one && boards.length > 1 ? stepNav(boardOrder(boards).indexOf(one), boards.length) : null,
-        h("span", { class: "sp" }),
+        h("span", { class: "sp", ...titleDrag }),
         readOnly && designsOf(v.spec).length ? h("button", { class: "dzv-back", onclick: () => openViewer(v.spec, v.mode, v.mode === "one" && designsOf(v.spec).some((a) => a.id === v.id) ? v.id : undefined) }, "Open current") : null,
+        // S-46 req 16: a comment that is not about one spot starts here.
+        readOnly ? null : h("button", { class: `dzv-back${review.commenting ? " on" : ""}`, title: "Comment on the design", onclick: () => ((review.commenting = true), (review.focus = "comment"), render()) }, "Comment"),
         h(
           "div",
           { class: "dzv-zoom" },
@@ -2266,7 +2329,11 @@ window.addEventListener(
   (e) => {
     if (!viewer) return;
     if ((e.target as HTMLElement).closest("input, textarea")) return;
-    if (e.key === "Escape" && review.pin) {
+    // S-46 req 15: Cmd+Enter outside a note box sends the review.
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !viewer.snap && unsentIn(feedbackOf(viewer.spec))) {
+      sendReview(viewer.spec);
+      e.preventDefault();
+    } else if (e.key === "Escape" && review.pin) {
       review.pin = null;
       review.focus = "";
       render();
@@ -2765,6 +2832,8 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     return openSettings();
   }
+  if (e.key === "Escape" && briefOpen) return closeBrief();
+  if (briefOpen) return;
   if (e.key === "Escape" && settingsOpen) return closeSettings();
   if (e.key === "Escape" && msgOpen) return closeMessage();
   if (e.key !== "/" || msgOpen || e.metaKey || e.ctrlKey) return;
@@ -2828,7 +2897,7 @@ function resultLabel(c: Card): HTMLElement | null {
   if (c.kind === "question") return c.status === "open" ? tag(options(c).length ? (c.select === "multi" ? "Pick any" : "Pick one") : "Needs you", "var(--amber-text)") : tag(c.status === "answered" ? "Answered" : "Dropped");
   if (needsYou(c)) return tag("Needs you", "var(--amber-text)");
   if (c.status === "active") return tag("Building", "var(--text)");
-  if (c.status === "approved") return tag("Ready to build", "var(--green-text)");
+  if (c.status === "approved") return tag("Press Build", "var(--green-text)");
   if (c.status === "queued") return tag("Queued", "var(--green-text)");
   const q = waitsOn(c).filter((x) => x.kind === "question").length;
   if (q) return tag(`${q} question${q === 1 ? "" : "s"}`);
@@ -2949,6 +3018,8 @@ function projectMenu(): HTMLElement {
     { class: "project-menu" },
     h("div", { class: "pm-head" }, h("b", {}, data.project || "Spill"), data.root ? h("span", {}, data.root.replace(/^\/Users\/[^/]+/, "~")) : null),
     item("Switch project", { soon: true }),
+    // S-55 req 7: the brief, editable, in the same modal as on a blank board.
+    item("Project brief", { right: data.brief ? undefined : "Not written", onclick: () => ((menuOpen = false), render(), openBrief()) }),
     item("Sections", { right: String(secs.length), onclick: () => ((menuSections = !menuSections), render()) }),
     menuSections
       ? h(
@@ -3303,6 +3374,12 @@ function threadCard(t: Thread, latestUser: string | undefined): HTMLElement {
 const fabRoot = document.body.appendChild(document.createElement("div"));
 let fabKey = "";
 function updateFab() {
+  // S-55 req 1: no corner button while a blank board waits for its brief.
+  if (data.blank) {
+    fabKey = "";
+    fabRoot.replaceChildren();
+    return;
+  }
   const msgs = messages();
   const key = JSON.stringify([
     msgOpen, replyTo, olderShown, [...expanded], msgs.length, msgs.at(-1)?.at, data.messageState, msgPending, msgSending, msgError, seenAtOpen,
@@ -3426,6 +3503,7 @@ function render() {
   if (DESIGN_WIN) {
     document.title = `${DESIGN_WIN} designs${data.project ? `, ${data.project}` : ""}`;
     document.body.classList.add("design-win");
+    if (IN_APP) document.body.classList.add("in-app");
     if (!viewer && designsOf(DESIGN_WIN).length) openViewer(DESIGN_WIN, params.get("view") === "one" ? "one" : "board", params.get("id") ?? undefined, false, params.get("snap") ?? undefined);
     const panel = viewer ? viewerPanel() : null;
     app.replaceChildren(panel ?? h("div", { class: "empty" }, data.cards.length ? `${DESIGN_WIN} has no designs.` : "Loading..."));
@@ -3489,13 +3567,14 @@ function render() {
   const topbar = toolbar(open);
 
   // S-31 req 1: every group with something in it, in a fixed order, under the counts row.
-  const panelGroups = [rejected, spot, pendingGroup(), upNextGroup(), lastBuiltGroup(), decisionsGroup()].filter(Boolean);
+  const panelGroups = [rejected, spot, pendingGroup(), upNextGroup(), lastBuiltGroup()].filter(Boolean);
   const strip = panelGroups.length ? h("div", { class: `strip${panelCollapsed ? " collapsed" : ""}` }, countsRow(), ...(panelCollapsed ? [] : panelGroups)) : null;
 
   if (!searchOpen) searchShown = false;
   const chrome = h("div", { class: "chrome", "data-tauri-drag-region": "" }, h("div", { class: "bar-wrap" }, searchOpen ? searchDrop() : topbar, menuOpen ? projectMenu() : searchOpen ? null : messageDrop()));
   updateFab();
-  app.replaceChildren(canvas, chrome, ...(strip ? [strip] : []), ...(side ? [side] : []), ...(settingsOpen ? [settingsPanel()] : []), ...(viewer ? [viewerPanel()].filter((x): x is HTMLElement => !!x) : []), ...(data.cards.length ? [] : [h("div", { class: "empty" }, "No cards yet. Claude adds them through the spill MCP server.")]));
+  app.replaceChildren(canvas, chrome, ...(strip ? [strip] : []), ...(side ? [side] : []), ...(settingsOpen ? [settingsPanel()] : []), ...(viewer ? [viewerPanel()].filter((x): x is HTMLElement => !!x) : []), ...(data.cards.length || data.blank ? [] : [data.brief ? h("div", { class: "empty reading" }, svg(SPINNER.replace('width="12" height="12"', 'width="16" height="16"')), "Claude is reading the brief") : h("div", { class: "empty" }, "No cards yet. Claude adds them through the spill MCP server.")]));
+  updateBrief();
   if (scroll) {
     canvas.scrollLeft = scroll.left;
     canvas.scrollTop = scroll.top;
@@ -3589,6 +3668,358 @@ async function load() {
   if (first && openId) sheetTab = defaultTab(openId);
   if (mouseDown) renderPending = true;
   else render();
+}
+
+// ---------- project brief (S-55) ----------
+
+// The brief modal lives outside #app and is rebuilt only when what it shows changes, so live board
+// updates never reset the text, the caret or the scroll while the user writes.
+const briefRoot = document.body.appendChild(document.createElement("div"));
+let briefOpen = false;
+let briefWork: BriefData = { text: "", files: [] };
+let briefSending = false;
+let briefUploads = 0;
+let briefError = "";
+let briefDrag = false;
+let briefKey = "";
+let briefSave: ReturnType<typeof setTimeout> | undefined;
+// The entrance plays when the modal opens, not on each rebuild while it stays open.
+let briefEnter = false;
+// S-55 req 11: the modal leaves in about 200ms before it is removed.
+let briefLeaving = false;
+
+const BRIEF_PLACEHOLDER = "Describe the project and add necessary files";
+
+function openBrief() {
+  const src = data.briefDraft ?? data.brief ?? { text: "", files: [] };
+  briefWork = { text: src.text, files: [...src.files] };
+  briefError = "";
+  briefOpen = briefEnter = true;
+  updateBrief(true);
+}
+// On a blank board the brief cannot be dismissed (req 1); elsewhere edits stay as the draft (req 7).
+function closeBrief() {
+  if (data.blank || briefLeaving) return;
+  flushBriefDraft();
+  briefLeaving = true;
+  briefRoot.querySelector(".brief-scrim")?.classList.add("leave");
+  setTimeout(() => {
+    briefLeaving = false;
+    briefOpen = false;
+    updateBrief();
+  }, 200);
+}
+const briefSame = (a: BriefData | null | undefined, b: BriefData) =>
+  !!a && a.text.trimEnd() === b.text.trimEnd() && a.files.map((f) => f.path).join("\n") === b.files.map((f) => f.path).join("\n");
+const briefChanged = () => !!briefWork.text.trim() && !briefSame(data.brief, briefWork);
+function saveBriefDraft() {
+  clearTimeout(briefSave);
+  briefSave = setTimeout(flushBriefDraft, 400);
+}
+function flushBriefDraft() {
+  clearTimeout(briefSave);
+  briefSave = undefined;
+  // Back to the sent brief (or empty) means no draft.
+  const none = briefSame(data.brief, briefWork) || (!briefWork.text.trim() && !briefWork.files.length);
+  const body = none ? { text: "", files: [] } : { text: briefWork.text, files: briefWork.files.map((f) => f.path) };
+  data.briefDraft = none ? null : { text: briefWork.text, files: [...briefWork.files] };
+  void post("/api/brief/draft", body);
+}
+async function attachBrief(list: FileList | File[]) {
+  for (const f of Array.from(list)) {
+    briefUploads++;
+    updateBrief();
+    try {
+      const r = await fetch(`/api/brief/attach?name=${encodeURIComponent(f.name || "pasted.png")}`, { method: "POST", body: f });
+      const out = await r.json();
+      if (!r.ok) throw new Error(out.error ?? "Upload failed");
+      briefWork.files.push(out as BriefFile);
+      briefError = "";
+    } catch (e) {
+      briefError = `${f.name} did not upload: ${(e as Error).message}`;
+      logUI("error", "brief attach", briefError);
+    }
+    briefUploads--;
+    flushBriefDraft();
+    updateBrief();
+  }
+}
+async function sendBrief() {
+  if (briefSending || briefUploads || !briefChanged()) return;
+  briefSending = true;
+  updateBrief();
+  clearTimeout(briefSave);
+  const err = await post("/api/brief", { text: briefWork.text, files: briefWork.files.map((f) => f.path) });
+  briefSending = false;
+  if (err) {
+    briefError = err;
+    return updateBrief();
+  }
+  // The board's next load brings the sent brief; until then this copy keeps Send disabled.
+  data.brief = { text: briefWork.text, files: [...briefWork.files] };
+  data.briefDraft = null;
+  data.blank = false;
+  briefOpen = false;
+  render();
+}
+function updateBrief(focus = false) {
+  if (data.blank && !briefOpen && !DESIGN_WIN) {
+    const src = data.briefDraft ?? { text: "", files: [] };
+    briefWork = { text: src.text, files: [...src.files] };
+    briefOpen = focus = briefEnter = true;
+  }
+  const key = JSON.stringify([briefOpen, briefWork.files.map((f) => f.path), briefSending, briefUploads, briefError, briefDrag, !!data.blank, !!data.brief]);
+  if (key === briefKey && !focus) return;
+  briefKey = key;
+  if (!briefOpen) return briefRoot.replaceChildren();
+  const prev = briefRoot.querySelector<HTMLElement>(".brief-input");
+  const had = prev && document.activeElement === prev;
+  const caret = prev ? (caretIn(prev) ?? [briefWork.text.length, briefWork.text.length]) : null;
+  const scroll = prev?.scrollTop ?? 0;
+  briefRoot.replaceChildren(briefModal());
+  const input = briefRoot.querySelector<HTMLElement>(".brief-input");
+  if (input && (focus || had || (caret && document.activeElement === document.body))) {
+    const place = () => {
+      input.focus();
+      setCaret(input, ...(caret ?? [briefWork.text.length, briefWork.text.length]));
+      input.scrollTop = scroll;
+      markCaretLine(input);
+    };
+    place();
+    // S-55 v4 req 2: WebKit can drop focus given during the click that opened the modal; place it again next frame.
+    if (focus) requestAnimationFrame(() => document.activeElement !== input && input.isConnected && place());
+  }
+}
+function fileSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
+}
+// S-55 req 4: every file is a preview: the image, a video's first frame with a play mark, or a
+// document's type mark. The name and size are in the tooltip only.
+function briefFileEl(f: BriefFile, i: number): HTMLElement {
+  const shown = f.name.replace(/^[\dTZ-]+-(\d+-)?/, "");
+  const url = `/api/attachments/${encodeURIComponent(f.name)}`;
+  const ext = (/\.([a-z0-9]+)$/i.exec(f.name)?.[1] ?? "file").toLowerCase();
+  const remove = h("button", { class: "x", title: `Remove ${shown}`, onclick: () => (briefWork.files.splice(i, 1), flushBriefDraft(), updateBrief()) }, svg(`<svg width="8" height="8" viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`));
+  const look = /^(png|jpe?g|gif|webp|avif|heic)$/.test(ext)
+    ? h("img", { src: url, alt: shown })
+    : /^(mov|mp4|m4v|webm)$/.test(ext)
+      ? [h("video", { src: `${url}#t=0.1`, muted: "", preload: "metadata", playsinline: "" }), h("span", { class: "play" }, svg(`<svg width="8" height="8" viewBox="0 0 8 8"><path d="M2 1l5 3-5 3z" fill="currentColor"/></svg>`))]
+      : h("span", { class: "doc" }, h("i"), h("i"), h("i"), h("b", {}, ext.slice(0, 4).toUpperCase()));
+  return h("div", { class: "bf", title: `${shown}, ${fileSize(f.size)}` }, look, remove);
+}
+
+// ---- S-55 req 3: the brief editor. The text is the source with its marks; each line renders as you
+// type: **bold**, *italics*, __underline__, "1. " numbered and "- " or "* " bulleted lines. The marks
+// show faintly on the caret line and hide on the others. Nothing else is formatted.
+const BRIEF_INLINE = /(\*\*)(?=\S)(.+?)(?<=\S)\*\*|(__)(?=\S)(.+?)(?<=\S)__|(\*)(?=[^\s*])([^*]+?)(?<=[^\s*])\*/g;
+function briefInline(t: string): string {
+  let out = "";
+  let last = 0;
+  for (const m of t.matchAll(BRIEF_INLINE)) {
+    out += esc(t.slice(last, m.index));
+    const [mark, inner, tag] = m[1] ? ["**", m[2], "b"] : m[3] ? ["__", m[4], "u"] : ["*", m[6], "i"];
+    out += `<span class="mk">${mark}</span><${tag}>${briefInline(inner)}</${tag}><span class="mk">${mark}</span>`;
+    last = m.index! + m[0].length;
+  }
+  return out + esc(t.slice(last));
+}
+function briefLine(line: string): HTMLElement {
+  const el = h("div", { class: "bl" });
+  const m = /^(\s*)([-*]|\d+\.)(\s+)/.exec(line);
+  if (m && !/^\s*\*\*/.test(line)) {
+    const bullet = m[2] === "-" || m[2] === "*";
+    el.classList.add(bullet ? "ul" : "ol");
+    // A bullet's "- " is a mark (a dot shows instead); a number stays as written.
+    el.innerHTML = `${esc(m[1])}<span class="${bullet ? "mk lm" : "num"}">${esc(m[2] + m[3])}</span>${briefInline(line.slice(m[0].length))}`;
+  } else el.innerHTML = line ? briefInline(line) : "<br>";
+  return el;
+}
+function briefRender(ed: HTMLElement, text: string) {
+  // Empty, the box has no lines at all: WebKit draws no caret on an empty line holding only a <br>.
+  ed.replaceChildren(...(text ? text.split("\n").map(briefLine) : []));
+  ed.classList.toggle("empty", !text);
+}
+// The source text back from the editor: one line per child, whatever the browser did to it.
+function briefSource(ed: HTMLElement): string {
+  const lines: string[] = [];
+  for (const n of ed.childNodes) {
+    if (n.nodeType === Node.TEXT_NODE) lines.push(n.textContent ?? "");
+    else if (n instanceof HTMLElement) lines.push(n.tagName === "BR" ? "" : (n.textContent ?? "").replace(/\n/g, ""));
+  }
+  return lines.join("\n");
+}
+// Caret positions as offsets in the source, so a re-render can put it back.
+function offsetIn(ed: HTMLElement, node: Node, off: number): number {
+  let line = node;
+  while (line.parentNode && line.parentNode !== ed) line = line.parentNode;
+  const kids = [...ed.childNodes];
+  const i = kids.indexOf(line as ChildNode);
+  if (i < 0) return node === ed ? kids.slice(0, off).reduce((n, k) => n + (k.textContent ?? "").length + 1, 0) : 0;
+  const r = document.createRange();
+  r.setStart(line, 0);
+  r.setEnd(node, off);
+  return kids.slice(0, i).reduce((n, k) => n + (k.textContent ?? "").length + 1, 0) + r.toString().length;
+}
+function caretIn(ed: HTMLElement): [number, number] | null {
+  const sel = getSelection();
+  if (!sel?.rangeCount || !ed.contains(sel.anchorNode)) return null;
+  const a = offsetIn(ed, sel.anchorNode!, sel.anchorOffset);
+  const b = offsetIn(ed, sel.focusNode!, sel.focusOffset);
+  return [Math.min(a, b), Math.max(a, b)];
+}
+function pointAt(ed: HTMLElement, at: number): [Node, number] {
+  const kids = [...ed.children];
+  for (const line of kids) {
+    const len = (line.textContent ?? "").length;
+    if (at <= len) {
+      const walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      let n: Node | null;
+      while ((n = walk.nextNode())) {
+        const l = (n.textContent ?? "").length;
+        if (at <= l) return [n, at];
+        at -= l;
+      }
+      return [line, 0];
+    }
+    at -= len + 1;
+  }
+  const end = kids[kids.length - 1];
+  return end ? [end, end.childNodes.length] : [ed, 0];
+}
+function setCaret(ed: HTMLElement, a: number, b = a) {
+  const sel = getSelection();
+  if (!sel) return;
+  // The caret's lines show their marks before the caret goes in: WebKit moves a caret out of hidden marks.
+  let from = 0;
+  for (const line of ed.children) {
+    const len = (line.textContent ?? "").length;
+    line.classList.toggle("cur", b >= from && a <= from + len);
+    from += len + 1;
+  }
+  const r = document.createRange();
+  r.setStart(...pointAt(ed, a));
+  r.setEnd(...pointAt(ed, b));
+  sel.removeAllRanges();
+  sel.addRange(r);
+}
+// The caret's line shows its marks faintly; the others hide them.
+function markCaretLine(ed: HTMLElement) {
+  const c = caretIn(ed);
+  const lines = [...ed.children];
+  let from = -1;
+  let to = -1;
+  if (c) {
+    let at = 0;
+    lines.forEach((l, i) => {
+      const end = at + (l.textContent ?? "").length;
+      if (c[0] >= at && c[0] <= end) from = i;
+      if (c[1] >= at && c[1] <= end) to = i;
+      at = end + 1;
+    });
+  }
+  lines.forEach((l, i) => l.classList.toggle("cur", i >= from && i <= to && from >= 0));
+}
+document.addEventListener("selectionchange", () => {
+  const ed = briefRoot.querySelector<HTMLElement>(".brief-input");
+  if (ed && document.activeElement === ed) markCaretLine(ed);
+});
+// Replace the selection with plain text in the source, then render again.
+function briefInsert(ed: HTMLElement, text: string) {
+  const [a, b] = caretIn(ed) ?? [briefWork.text.length, briefWork.text.length];
+  briefWork.text = briefWork.text.slice(0, a) + text + briefWork.text.slice(b);
+  briefRender(ed, briefWork.text);
+  setCaret(ed, a + text.length);
+  markCaretLine(ed);
+}
+
+function briefModal(): HTMLElement {
+  const blank = !!data.blank;
+  const send = h("button", { class: "btn primary brief-send", disabled: !briefChanged() || briefSending || briefUploads ? "" : undefined, onclick: sendBrief }, briefSending ? "Sending" : data.brief ? "Send changes" : "Send brief");
+  const changed = () => {
+    send.toggleAttribute("disabled", !briefChanged() || briefSending || briefUploads > 0);
+    saveBriefDraft();
+  };
+  const input = h("div", { class: "brief-input", contenteditable: "true", spellcheck: "true", role: "textbox", "aria-multiline": "true", "aria-label": "Project brief", "aria-placeholder": BRIEF_PLACEHOLDER });
+  briefRender(input, briefWork.text);
+  input.addEventListener("input", (e) => {
+    if ((e as InputEvent).isComposing) return;
+    const c = caretIn(input);
+    briefWork.text = briefSource(input);
+    briefRender(input, briefWork.text);
+    if (c) setCaret(input, c[0], c[1]);
+    markCaretLine(input);
+    changed();
+  });
+  input.addEventListener("compositionend", () => input.dispatchEvent(new Event("input")));
+  input.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      void sendBrief();
+    } else if (e.key === "Enter") {
+      // Enter adds a line in the source; the browser's own line breaks are not used.
+      e.preventDefault();
+      briefInsert(input, "\n");
+      changed();
+    }
+  });
+  input.addEventListener("paste", (e) => {
+    e.preventDefault();
+    const files = e.clipboardData?.files;
+    if (files?.length) return void attachBrief(files);
+    const t = e.clipboardData?.getData("text/plain") ?? "";
+    if (t) (briefInsert(input, t.replace(/\r/g, "")), changed());
+  });
+  input.addEventListener("drop", (e) => {
+    if (!e.dataTransfer?.files.length) e.preventDefault();
+  });
+  const picker = h("input", { type: "file", multiple: "", style: "display:none" }) as HTMLInputElement;
+  picker.addEventListener("change", () => picker.files && attachBrief(picker.files));
+  const modal = h(
+    "div",
+    { class: `brief-modal${briefDrag ? " drop" : ""}`, role: "dialog", "aria-label": "Project brief" },
+    h(
+      "div",
+      { class: "brief-head" },
+      h("b", { class: "t" }, "Project brief"),
+      blank ? null : h("button", { class: "brief-close", title: "Close (Esc)", onclick: closeBrief }, svg(`<svg width="14" height="14" viewBox="0 0 14 14"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`)),
+    ),
+    // S-55: the placeholder sits beside the editable box, not in it: WebKit hides the caret of an empty box with generated content.
+    h("div", { class: "brief-body" }, input, h("div", { class: "brief-ph", "aria-hidden": "true" }, BRIEF_PLACEHOLDER)),
+    briefError ? h("div", { class: "brief-err" }, briefError) : null,
+    h(
+      "div",
+      { class: "brief-foot" },
+      h("button", { class: "btn brief-attach", title: "Add files", "aria-label": "Add files", onclick: () => picker.click() }, svg(`<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 2.5v9M2.5 7h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`)),
+      picker,
+      briefWork.files.map(briefFileEl),
+      briefUploads ? h("div", { class: "bf up", title: "Uploading" }, svg(SPINNER)) : null,
+      h("span", { class: "sp" }),
+      send,
+    ),
+  );
+  modal.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    if (!briefDrag) ((briefDrag = true), updateBrief());
+  });
+  modal.addEventListener("dragleave", (e) => {
+    if (!modal.contains(e.relatedTarget as Node | null)) ((briefDrag = false), updateBrief());
+  });
+  modal.addEventListener("drop", (e) => {
+    e.preventDefault();
+    briefDrag = false;
+    if (e.dataTransfer?.files.length) void attachBrief(e.dataTransfer.files);
+    else updateBrief();
+  });
+  const scrim = h("div", { class: `brief-scrim${blank ? " blank" : ""}${briefEnter ? " enter" : ""}` }, modal);
+  briefEnter = false;
+  scrim.addEventListener("mousedown", (e) => {
+    if (e.target === scrim) closeBrief();
+  });
+  return scrim;
 }
 
 function connect() {

@@ -61,27 +61,6 @@
       }
     ]
   },
-  "S-46": {
-    "at": "2026-11-15T07:26:01.327Z",
-    "items": [
-      {
-        "text": "Tool state (pointer default, reset on open) and C/V keys, ignored in inputs and with modifiers",
-        "done": true
-      },
-      {
-        "text": "Comment tool: plain click pins, comment cursor without Shift",
-        "done": true
-      },
-      {
-        "text": "Hints show the current tool",
-        "done": true
-      },
-      {
-        "text": "Test both views on a board copy",
-        "done": true
-      }
-    ]
-  },
   "S-54": {
     "at": "2026-11-15T07:54:28.821Z",
     "items": [
@@ -131,156 +110,6 @@
         "done": true
       }
     ]
-  },
-  "S-45": {
-    "at": "2026-11-24T12:16:16.374Z",
-    "items": [
-      {
-        "text": "Read the Designs section code (thumbs, Open board)",
-        "done": true
-      },
-      {
-        "text": "Read the viewer bar code",
-        "done": true
-      },
-      {
-        "text": "Read stepViewer and arrow keys",
-        "done": true
-      },
-      {
-        "text": "Check vBoards order matches board order",
-        "done": true
-      },
-      {
-        "text": "Open board: show when 2+ artboards",
-        "done": true
-      },
-      {
-        "text": "Open board: keep variant previews as is",
-        "done": true
-      },
-      {
-        "text": "All designs button: confirm shown for 2+",
-        "done": true
-      },
-      {
-        "text": "Viewer bar: compute index and total",
-        "done": true
-      },
-      {
-        "text": "Add Previous button",
-        "done": true
-      },
-      {
-        "text": "Add counter n of m",
-        "done": true
-      },
-      {
-        "text": "Add Next button",
-        "done": true
-      },
-      {
-        "text": "Disable Previous on first",
-        "done": true
-      },
-      {
-        "text": "Disable Next on last",
-        "done": true
-      },
-      {
-        "text": "Hide nav for one artboard",
-        "done": true
-      },
-      {
-        "text": "Buttons call stepViewer",
-        "done": true
-      },
-      {
-        "text": "Check stepViewer keeps review note",
-        "done": true
-      },
-      {
-        "text": "Check snapshots use vBoards",
-        "done": true
-      },
-      {
-        "text": "Icons for prev and next",
-        "done": true
-      },
-      {
-        "text": "CSS for nav group",
-        "done": true
-      },
-      {
-        "text": "CSS disabled state",
-        "done": true
-      },
-      {
-        "text": "Typecheck and bundle",
-        "done": true
-      },
-      {
-        "text": "Run tests",
-        "done": true
-      },
-      {
-        "text": "Copy board to scratch",
-        "done": true
-      },
-      {
-        "text": "Add 3 artboards to a spec in the copy",
-        "done": true
-      },
-      {
-        "text": "Serve the copy",
-        "done": true
-      },
-      {
-        "text": "Check Open board shows for 3 artboards",
-        "done": true
-      },
-      {
-        "text": "Check Open board opens all three",
-        "done": true
-      },
-      {
-        "text": "Open artboard 2: counter 2 of 3",
-        "done": true
-      },
-      {
-        "text": "Next: 3 of 3, Next disabled",
-        "done": true
-      },
-      {
-        "text": "Previous back to 2 of 3",
-        "done": true
-      },
-      {
-        "text": "Unsent note kept after stepping",
-        "done": true
-      },
-      {
-        "text": "Screenshot the bar",
-        "done": true
-      },
-      {
-        "text": "Stop the test server",
-        "done": true
-      },
-      {
-        "text": "Record files",
-        "done": true
-      },
-      {
-        "text": "Record checks",
-        "done": true
-      },
-      {
-        "text": "Comment and set done",
-        "done": true
-      }
-    ],
-    "seen": "2026-11-24T12:16:09.345Z"
   },
   "S-27": {
     "at": "2026-11-24T12:17:22.438Z",
@@ -367,5 +196,453 @@
       }
     ],
     "seen": "2026-11-24T12:17:22.402Z"
+  },
+  "S-45": {
+    "at": "2026-12-02T09:59:45.496Z",
+    "items": [
+      {
+        "text": "Read main window overlay title bar setup",
+        "done": true
+      },
+      {
+        "text": "Tauri: overlay title bar and hidden title on design windows",
+        "done": true
+      },
+      {
+        "text": "Tauri: traffic light position for the design row",
+        "done": true
+      },
+      {
+        "text": "UI: design window class when running in the app",
+        "done": true
+      },
+      {
+        "text": "UI: bar becomes a drag region",
+        "done": true
+      },
+      {
+        "text": "CSS: left inset for traffic lights and row height",
+        "done": true
+      },
+      {
+        "text": "CSS: buttons and drag region don't fight",
+        "done": true
+      },
+      {
+        "text": "Browser check: row is the top of the page",
+        "done": false
+      },
+      {
+        "text": "Build the Tauri app",
+        "done": false
+      },
+      {
+        "text": "App check: one row, traffic lights aligned, drag moves the window",
+        "done": false
+      },
+      {
+        "text": "Run tests",
+        "done": false
+      },
+      {
+        "text": "Record files and checks",
+        "done": false
+      }
+    ],
+    "quiet": true
+  },
+  "S-46": {
+    "at": "2026-12-02T10:08:32.385Z",
+    "items": [
+      {
+        "text": "Read feedback store: pins, notes, replies",
+        "done": true
+      },
+      {
+        "text": "Read server design routes and inbox logging",
+        "done": true
+      },
+      {
+        "text": "Read viewer review panel and note box code",
+        "done": false
+      },
+      {
+        "text": "Store: sent flag on pins and notes (old ones count as sent)",
+        "done": true
+      },
+      {
+        "text": "Designs.pin saves unsent, no inbox event",
+        "done": true
+      },
+      {
+        "text": "Designs.note saves unsent, no inbox event",
+        "done": true
+      },
+      {
+        "text": "Designs.reply from user saves unsent",
+        "done": true
+      },
+      {
+        "text": "Designs: edit an unsent note",
+        "done": true
+      },
+      {
+        "text": "Designs: remove an unsent note",
+        "done": true
+      },
+      {
+        "text": "Designs.sendReview marks all sent, one inbox event",
+        "done": true
+      },
+      {
+        "text": "feedback(): Claude sees only sent notes",
+        "done": true
+      },
+      {
+        "text": "feedback(): user sees unsent too, marked",
+        "done": true
+      },
+      {
+        "text": "Server: edit, remove and send routes",
+        "done": true
+      },
+      {
+        "text": "MCP feedback text unchanged for sent notes",
+        "done": true
+      },
+      {
+        "text": "Tests: pins stay out of inbox until sent",
+        "done": true
+      },
+      {
+        "text": "Tests: send makes one inbox line with every note",
+        "done": true
+      },
+      {
+        "text": "Tests: edit and remove unsent",
+        "done": true
+      },
+      {
+        "text": "Tests: Claude's feedback skips unsent",
+        "done": true
+      },
+      {
+        "text": "Run test suite",
+        "done": true
+      },
+      {
+        "text": "UI: Not sent mark on notes",
+        "done": false
+      },
+      {
+        "text": "UI: dashed amber ring on unsent pins",
+        "done": false
+      },
+      {
+        "text": "UI: Edit on an unsent note",
+        "done": false
+      },
+      {
+        "text": "UI: Remove on an unsent note",
+        "done": false
+      },
+      {
+        "text": "UI: panel footer with Send review (n)",
+        "done": false
+      },
+      {
+        "text": "UI: Cmd+Enter sends the review outside a note box",
+        "done": false
+      },
+      {
+        "text": "UI: panel hidden with no notes",
+        "done": false
+      },
+      {
+        "text": "UI: first pin opens the panel with its note box",
+        "done": false
+      },
+      {
+        "text": "UI: Comment button in the title row",
+        "done": false
+      },
+      {
+        "text": "UI: Comment button opens the panel with the comment box",
+        "done": false
+      },
+      {
+        "text": "UI: panel hides when the last note goes",
+        "done": false
+      },
+      {
+        "text": "UI: hint as [shortcut] to [feature] for pointer",
+        "done": false
+      },
+      {
+        "text": "UI: hint for comment tool",
+        "done": false
+      },
+      {
+        "text": "UI: remove panel hints",
+        "done": false
+      },
+      {
+        "text": "CSS: unsent styles and footer",
+        "done": false
+      },
+      {
+        "text": "SPILL.md and instructions: review arrives as one line",
+        "done": false
+      },
+      {
+        "text": "Check: four notes, nothing in inbox, Send review (4)",
+        "done": false
+      },
+      {
+        "text": "Check: unsent notes survive reload",
+        "done": false
+      },
+      {
+        "text": "Check: send gives one inbox line",
+        "done": false
+      },
+      {
+        "text": "Check: no panel without notes; first pin opens it",
+        "done": false
+      },
+      {
+        "text": "Check: removing the only unsent pin hides the panel",
+        "done": false
+      },
+      {
+        "text": "Check: hint changes with the tool",
+        "done": false
+      },
+      {
+        "text": "Check: Claude reply and resolve still work",
+        "done": false
+      },
+      {
+        "text": "Record files and checks",
+        "done": false
+      }
+    ],
+    "quiet": true
+  },
+  "S-29": {
+    "at": "2026-12-02T10:24:28.749Z",
+    "items": [
+      {
+        "text": "Read the approval code in board.ts",
+        "done": true
+      },
+      {
+        "text": "Board.build: queue from draft, discussing or approved",
+        "done": true
+      },
+      {
+        "text": "Build refuses while a blocking or design question is open",
+        "done": true
+      },
+      {
+        "text": "Design snapshot taken at Build",
+        "done": true
+      },
+      {
+        "text": "setStatus approved/queued by the user goes through build",
+        "done": true
+      },
+      {
+        "text": "Replace autoApprove with a ready note (no status change)",
+        "done": true
+      },
+      {
+        "text": "Last question answered: ready, not approved",
+        "done": true
+      },
+      {
+        "text": "Design pick: chosen and ready, not approved",
+        "done": true
+      },
+      {
+        "text": "Reqs n done: no status change",
+        "done": true
+      },
+      {
+        "text": "All child specs done: parent goes to done (auto)",
+        "done": true
+      },
+      {
+        "text": "Versions: the Build press is the approval point",
+        "done": true
+      },
+      {
+        "text": "Reject allowed on draft, discussing and queued",
+        "done": true
+      },
+      {
+        "text": "Revert still covers queued, active, done",
+        "done": true
+      },
+      {
+        "text": "CLI: spill approve is an alias of build",
+        "done": true
+      },
+      {
+        "text": "Server: /approve route queues",
+        "done": true
+      },
+      {
+        "text": "Store: userOnly statuses include queued",
+        "done": true
+      },
+      {
+        "text": "Update existing tests for the new flow",
+        "done": true
+      },
+      {
+        "text": "New tests: build from draft, ready events, child done, reqs",
+        "done": true
+      },
+      {
+        "text": "Run tests",
+        "done": true
+      },
+      {
+        "text": "Read the UI approval code",
+        "done": true
+      },
+      {
+        "text": "Card footer: Build and Reject, no Approve",
+        "done": true
+      },
+      {
+        "text": "Build enabled only when nothing blocks",
+        "done": true
+      },
+      {
+        "text": "Sheet footer: same buttons",
+        "done": true
+      },
+      {
+        "text": "Card shows who queued it and what settled it",
+        "done": true
+      },
+      {
+        "text": "Certified look at queued",
+        "done": true
+      },
+      {
+        "text": "Pending approval group lists specs waiting for Build",
+        "done": true
+      },
+      {
+        "text": "Remove Ready to build rows",
+        "done": true
+      },
+      {
+        "text": "Design question card text points to Build",
+        "done": true
+      },
+      {
+        "text": "Build the UI bundle",
+        "done": true
+      },
+      {
+        "text": "MCP instructions: Build is the one go",
+        "done": true
+      },
+      {
+        "text": "Tool descriptions (record, inbox, update, set_status)",
+        "done": true
+      },
+      {
+        "text": "SPILL.md workflow",
+        "done": true
+      },
+      {
+        "text": "CLAUDE.md",
+        "done": true
+      },
+      {
+        "text": "Board copy: draft spec shows Build and Reject only",
+        "done": true
+      },
+      {
+        "text": "Board copy: answer last question, Build enabled, status unchanged",
+        "done": true
+      },
+      {
+        "text": "Board copy: Build queues and logs -> queued",
+        "done": true
+      },
+      {
+        "text": "Board copy: design pick enables Build",
+        "done": true
+      },
+      {
+        "text": "Board copy: reject a queued spec",
+        "done": true
+      },
+      {
+        "text": "Record checks and files",
+        "done": true
+      }
+    ],
+    "quiet": true
+  },
+  "S-31": {
+    "at": "2026-12-02T10:40:55.467Z",
+    "items": [
+      {
+        "text": "Read the panel code around the decisions group",
+        "done": true
+      },
+      {
+        "text": "Remove the Recent decisions group from the panel",
+        "done": true
+      },
+      {
+        "text": "Remove the decisions chip from the panel",
+        "done": true
+      },
+      {
+        "text": "Remove the unused decision helpers and icon",
+        "done": true
+      },
+      {
+        "text": "Update the spotlight comment",
+        "done": true
+      },
+      {
+        "text": "Type-check and build the UI",
+        "done": true
+      },
+      {
+        "text": "Run the test suite",
+        "done": true
+      },
+      {
+        "text": "Serve a board copy with decisions",
+        "done": true
+      },
+      {
+        "text": "Check the open panel has no decisions group",
+        "done": true
+      },
+      {
+        "text": "Check the collapsed row has no decisions chip",
+        "done": true
+      },
+      {
+        "text": "Check search D- still lists decisions",
+        "done": true
+      },
+      {
+        "text": "Record checks",
+        "done": true
+      }
+    ],
+    "quiet": true
   }
 }

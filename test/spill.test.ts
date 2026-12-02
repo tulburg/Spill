@@ -65,11 +65,11 @@ describe("status rules", () => {
     expect(() => claude.setStatus({ id: s.id, status: "rejected" })).toThrow(/Only the user/);
   });
 
-  test("the user can approve, with a note as a comment", () => {
+  test("the user can approve, with a note as a comment; approving is Build (S-29 v2)", () => {
     const s = claude.draftSpec({ title: "a" });
     user.setStatus({ id: s.id, status: "approved", note: "ship it" });
     const c = store.get(s.id);
-    expect(c.status).toBe("approved");
+    expect(c.status).toBe("queued");
     expect(c.comments).toMatch(/- User \(\d{4}-\d{2}-\d{2}\): ship it/);
   });
 
@@ -78,19 +78,19 @@ describe("status rules", () => {
     const q = claude.ask({ title: "which?", blocks: [s.id] });
     expect(() => user.setStatus({ id: s.id, status: "approved" })).toThrow(`${s.id} has open questions: ${q.id}. Answer them first.`);
     expect(store.get(s.id).status).toBe("draft");
+    user.record({ question: q.id, title: "this one" });
+    user.build({ id: s.id });
+    expect(store.get(s.id).status).toBe("queued");
     user.setStatus({ id: s.id, status: "rejected", note: "no" });
     expect(store.get(s.id).status).toBe("rejected");
-    user.record({ question: q.id, title: "this one" });
-    user.setStatus({ id: s.id, status: "approved" });
-    expect(store.get(s.id).status).toBe("approved");
   });
 
   test("dropped questions do not block approval (S-21)", () => {
     const s = claude.draftSpec({ title: "a" });
     const q = claude.ask({ title: "which?", blocks: [s.id] });
     claude.setStatus({ id: q.id, status: "dropped" });
-    user.setStatus({ id: s.id, status: "approved" });
-    expect(store.get(s.id).status).toBe("approved");
+    user.build({ id: s.id });
+    expect(store.get(s.id).status).toBe("queued");
   });
 
   test("statuses must fit the card kind", () => {
@@ -124,7 +124,7 @@ describe("status rules", () => {
   test("maxActiveSpecs is enforced", () => {
     const a = claude.draftSpec({ title: "a" });
     const b = claude.draftSpec({ title: "b" });
-    for (const c of [a, b]) user.setStatus({ id: c.id, status: "approved" }), user.build({ id: c.id });
+    for (const c of [a, b]) user.build({ id: c.id });
     claude.setStatus({ id: a.id, status: "active" });
     expect(() => claude.setStatus({ id: b.id, status: "active" })).toThrow(/maxActiveSpecs/);
   });
@@ -168,7 +168,7 @@ describe("MCP instructions", () => {
   test("initialize sends the full rules to the client", () => {
     const r = handle(store, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) as any;
     const text: string = r.result.instructions;
-    for (const rule of ["fetch and update spec state", "A split is a reorganization", "Specs before code", "Only the user approves", "Read what the user wrote and act on what it means", "spill_checks", "(reverted)", "Fix failing check", "spill_reply", "update_request"])
+    for (const rule of ["fetch and update spec state", "A split is a reorganization", "Specs before code", "Only the user builds", "Read what the user wrote and act on what it means", "spill_checks", "(reverted)", "Fix failing check", "spill_reply", "update_request"])
       expect(text).toContain(rule);
   });
 });
@@ -176,7 +176,6 @@ describe("MCP instructions", () => {
 describe("revert (S-5)", () => {
   test("the user reverts an active spec to discussing with a reason; the inbox reports it", () => {
     claude.draftSpec({ title: "a" });
-    user.setStatus({ id: "S-1", status: "approved" });
     user.build({ id: "S-1" });
     claude.setStatus({ id: "S-1", status: "active" });
     claude.inbox();
@@ -197,7 +196,6 @@ describe("revert (S-5)", () => {
 describe("update requests (S-33)", () => {
   const shipped = () => {
     claude.draftSpec({ title: "a" });
-    user.setStatus({ id: "S-1", status: "approved" });
     user.build({ id: "S-1" });
     claude.setStatus({ id: "S-1", status: "active" });
     claude.setStatus({ id: "S-1", status: "done" });
@@ -236,7 +234,6 @@ describe("update requests (S-33)", () => {
 describe("branch and replace (S-35)", () => {
   const shipped = (title: string) => {
     const s = claude.draftSpec({ title });
-    user.setStatus({ id: s.id, status: "approved" });
     user.build({ id: s.id });
     claude.setStatus({ id: s.id, status: "active" });
     claude.recordFiles({ id: s.id, files: [{ path: "src/a.ts", change: "new" }, { path: "src/b.ts", change: "changed" }] });
@@ -346,7 +343,6 @@ describe("deleting a card (S-53)", () => {
     const q = claude.proposeDelete({ id: s.id, reason: "Not needed." });
     user.answer({ id: q.id, picks: ["B"] });
     expect(store.get(s.id).status).toBe("draft");
-    user.setStatus({ id: s.id, status: "approved" });
     user.build({ id: s.id });
     expect(() => claude.proposeDelete({ id: s.id, reason: "x" })).toThrow("is queued");
     claude.setStatus({ id: s.id, status: "active" });
@@ -358,7 +354,6 @@ describe("deleting a card (S-53)", () => {
   test("a card that moved on before the answer is not deleted", () => {
     const s = claude.draftSpec({ title: "a" });
     const q = claude.proposeDelete({ id: s.id, reason: "Not needed." });
-    user.setStatus({ id: s.id, status: "approved" });
     user.build({ id: s.id });
     user.answer({ id: q.id, picks: ["A"] });
     expect(store.has(s.id)).toBe(true);
@@ -441,7 +436,7 @@ describe("inbox", () => {
     user.comment({ id: s.id, text: "nice" });
     const first = claude.inbox();
     expect(first.map((e) => e.action)).toEqual(["status", "comment"]);
-    expect(first[0].detail).toBe("draft -> approved");
+    expect(first[0].detail).toBe("draft -> queued");
     expect(claude.inbox()).toEqual([]);
     claude.comment({ id: s.id, text: "thanks" });
     expect(claude.inbox()).toEqual([]);
@@ -468,7 +463,7 @@ describe("mcp", () => {
     const c = claude.draftSpec({ title: "a", body: "## Requirements\n1. one\n2. two" });
     const text = (r: any) => r.result.content[0].text as string;
     expect(call("spill_progress", { id: c.id, steps: [{ text: "x" }] }).result.isError).toBe(true);
-    user.setStatus({ id: c.id, status: "approved" }), user.build({ id: c.id });
+    user.build({ id: c.id });
     expect(text(call("spill_set_status", { id: c.id, status: "active" }))).toContain("Next: record this build's progress steps with spill_progress");
     expect(call("spill_progress", { id: c.id, done: [1] }).result.isError).toBe(true);
     const before = store.events().length;
@@ -487,7 +482,7 @@ describe("mcp", () => {
     // An update build starts the steps again; met requirements are in the comments and stay.
     store.saveTodos(c.id, { at: "x", items: [{ text: "old", done: true }] });
     user.setStatus({ id: c.id, status: "discussing" });
-    user.setStatus({ id: c.id, status: "approved" }), user.build({ id: c.id });
+    user.build({ id: c.id });
     claude.setStatus({ id: c.id, status: "active" });
     expect(store.todos()[c.id]).toBeUndefined();
     expect(store.get(c.id).comments).toContain("Req 1 done");
@@ -495,7 +490,7 @@ describe("mcp", () => {
 
   test("a comment with no step reported since the last one reminds Claude to report progress (S-48 v2)", () => {
     const c = claude.draftSpec({ title: "a" });
-    user.setStatus({ id: c.id, status: "approved" }), user.build({ id: c.id });
+    user.build({ id: c.id });
     claude.setStatus({ id: c.id, status: "active" });
     const say = (t: string) => call("spill_comment", { id: c.id, text: t }).result.content[0].text as string;
     expect(say("Started")).toContain("you have reported no step on");
@@ -563,7 +558,7 @@ describe("mcp", () => {
     call("spill_draft_spec", { title: "a" });
     const r = call("spill_set_status", { id: "S-1", status: "approved" });
     expect(r.result.isError).toBe(true);
-    expect(r.result.content[0].text).toMatch(/spill approve S-1/);
+    expect(r.result.content[0].text).toMatch(/press Build on S-1/);
   });
 
   test("tools act as Claude", () => {
@@ -638,28 +633,35 @@ describe("rejection queue", () => {
   });
 });
 
-describe("approval separate from building (S-29)", () => {
+describe("one Build button (S-29 v2)", () => {
   const reqs = "## Requirements\n1. one\n2. two\n";
   const status = (id: string) => store.get(id).status;
   const autoLine = () => store.events().filter((e) => e.actor === "auto").map((e) => `${e.card} ${e.detail}`);
 
-  test("Build queues an approved spec; only queued specs can be started; reject still works", () => {
+  test("Build queues a draft spec in one press; only queued specs can be started; reject still works", () => {
     claude.draftSpec({ title: "a" });
-    expect(() => user.build({ id: "S-1" })).toThrow(/only an approved spec/);
-    user.setStatus({ id: "S-1", status: "approved" });
     expect(() => claude.setStatus({ id: "S-1", status: "active" })).toThrow(/queued with Build/);
     expect(() => claude.build({ id: "S-1" })).toThrow(/Only the user/);
+    expect(() => claude.setStatus({ id: "S-1", status: "queued" })).toThrow(/Only the user/);
     claude.inbox();
     user.build({ id: "S-1" });
-    expect(claude.inbox().map((e) => e.detail)).toEqual(["approved -> queued"]);
+    expect(claude.inbox().map((e) => e.detail)).toEqual(["draft -> queued"]);
+    expect(() => user.build({ id: "S-1" })).toThrow(/Build works on a draft or discussing spec/);
     claude.setStatus({ id: "S-1", status: "active" });
     claude.draftSpec({ title: "b" });
-    user.setStatus({ id: "S-2", status: "approved" });
+    user.build({ id: "S-2" });
     user.setStatus({ id: "S-2", status: "rejected", note: "not now" });
     expect(status("S-2")).toBe("rejected");
+    // A card left approved by v1 is still built with one press.
+    claude.draftSpec({ title: "c" });
+    const c = store.get("S-3");
+    c.status = "approved";
+    store.save(c);
+    user.build({ id: "S-3" });
+    expect(status("S-3")).toBe("queued");
   });
 
-  test("the last blocking question answered auto-approves; another open question holds it", () => {
+  test("the last blocking question answered marks the spec ready; it approves nothing", () => {
     claude.draftSpec({ title: "a" });
     claude.ask({ title: "q1", body: "x\n\n- A. yes\n- B. no", blocks: ["S-1"] });
     claude.ask({ title: "q2", body: "x\n\n- A. yes\n- B. no", blocks: ["S-1"] });
@@ -667,40 +669,35 @@ describe("approval separate from building (S-29)", () => {
     expect(status("S-1")).toBe("draft");
     claude.inbox();
     user.answer({ id: "Q-2", picks: ["B"] });
-    expect(status("S-1")).toBe("approved");
-    expect(autoLine()).toEqual(["S-1 draft -> approved (auto: all questions answered)"]);
+    expect(status("S-1")).toBe("draft");
+    expect(autoLine()).toEqual(["S-1 Ready to build: all questions answered"]);
+    expect(store.get("S-1").comments).toMatch(/- Auto \(\d{4}-\d{2}-\d{2}\): Ready: all questions answered/);
     expect(claude.inbox().some((e) => e.actor === "auto")).toBe(true);
   });
 
-  test("every child spec done auto-approves the parent", () => {
+  test("every child spec done finishes the parent overview", () => {
     claude.draftSpec({ title: "parent" });
     for (const t of ["c1", "c2"]) {
       claude.draftSpec({ title: t, depends_on: ["S-1"] });
     }
-    for (const id of ["S-2", "S-3"]) user.setStatus({ id, status: "approved" }), user.build({ id });
+    for (const id of ["S-2", "S-3"]) user.build({ id });
     claude.setStatus({ id: "S-2", status: "active" });
     claude.setStatus({ id: "S-2", status: "done" });
     expect(status("S-1")).toBe("draft");
     claude.setStatus({ id: "S-3", status: "active" });
     claude.setStatus({ id: "S-3", status: "done" });
-    expect(status("S-1")).toBe("approved");
-    expect(autoLine()).toEqual(["S-1 draft -> approved (auto: all child specs done)"]);
+    expect(status("S-1")).toBe("done");
+    expect(autoLine()).toEqual(["S-1 draft -> done (auto: all child specs done)"]);
   });
 
-  test("Reqs 1-n done covering every requirement auto-approves, unless a question is open", () => {
+  test("Reqs 1-n done covering every requirement changes no status", () => {
     claude.draftSpec({ title: "a", body: reqs });
-    claude.comment({ id: "S-1", text: "Req 1 done" });
+    claude.comment({ id: "S-1", text: "Reqs 1-2 done" });
     expect(status("S-1")).toBe("draft");
-    claude.comment({ id: "S-1", text: "Req 2 done" });
-    expect(status("S-1")).toBe("approved");
-    expect(autoLine()).toEqual(["S-1 draft -> approved (auto: all requirements met)"]);
-    claude.draftSpec({ title: "b", body: reqs });
-    claude.ask({ title: "q", body: "x\n\n- A. yes", blocks: ["S-2"] });
-    claude.comment({ id: "S-2", text: "Reqs 1-2 done" });
-    expect(status("S-2")).toBe("draft");
+    expect(autoLine()).toEqual([]);
   });
 
-  test("a design question offers the design or its variants; a pick approves and marks it chosen (S-46)", () => {
+  test("a design question offers the design or its variants; a pick marks it chosen and enables Build (S-46)", () => {
     const call = (name: string, args: object) => handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any;
     claude.draftSpec({ title: "a" });
     expect(() => claude.ask({ title: "d", design: true })).toThrow(/must block/);
@@ -712,10 +709,10 @@ describe("approval separate from building (S-29)", () => {
     expect(parseCard(formatCard(q)).design).toBe(true);
     user.answer({ id: q.id, text: "make it blue" });
     expect(status(q.id)).toBe("open");
-    expect(() => user.setStatus({ id: "S-1", status: "approved" })).toThrow(/open questions/);
+    expect(() => user.build({ id: "S-1" })).toThrow(/open questions/);
     user.answer({ id: q.id, picks: ["A"] });
-    expect(status("S-1")).toBe("approved");
-    expect(autoLine()).toEqual(["S-1 draft -> approved (auto: design approved)"]);
+    expect(status("S-1")).toBe("draft");
+    expect(autoLine()).toEqual(["S-1 Ready to build: design approved"]);
     expect(new Designs(store).list("S-1")[0].artboards[0].status).toBe("chosen");
 
     claude.draftSpec({ title: "b" });
@@ -727,7 +724,7 @@ describe("approval separate from building (S-29)", () => {
     expect(status("S-2")).toBe("draft");
     const q3 = claude.ask({ title: "Design for S-2, again", blocks: ["S-2"], design: true });
     user.answer({ id: q3.id, picks: ["B"] });
-    expect(status("S-2")).toBe("approved");
+    expect(status("S-2")).toBe("draft");
     expect(new Designs(store).list("S-2")[0].artboards.map((x) => [x.variant, x.status])).toEqual([["A", "waiting"], ["B", "chosen"]]);
     expect(call("spill_design_feedback", { spec: "S-2" }).result.content[0].text).toContain("Variant B: chosen");
   });
@@ -745,10 +742,10 @@ describe("approval separate from building (S-29)", () => {
     claude.setStatus({ id: q.id, status: "open" });
     expect(store.get(q.id).body).toContain("- C. Variant C: Warm\n- D. Needs changes");
     user.answer({ id: q.id, picks: ["C"] });
-    expect(status("S-1")).toBe("approved");
+    expect(new Designs(store).list("S-1")[0].artboards.find((x) => x.variant === "C")?.status).toBe("chosen");
   });
 
-  test("a design question answered in the user's own words leaves Approve to the user (S-46 req 8)", () => {
+  test("a design question answered in the user's own words leaves Build to the user (S-46 req 8)", () => {
     const call = (name: string, args: object) => handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any;
     claude.draftSpec({ title: "a" });
     call("spill_design_create_artboard", { spec: "S-1", title: "Calm", variant: "A", styles: { width: 400, height: 300 } });
@@ -756,11 +753,11 @@ describe("approval separate from building (S-29)", () => {
     const q = claude.ask({ title: "Design for S-1", blocks: ["S-1"], design: true });
     user.answer({ id: q.id, text: "Ok, B with a darker sky" });
     const out = call("spill_record", { title: "B with a darker sky", question: q.id }).result.content[0].text;
-    expect(out).toContain("S-1's Approve button is enabled for the user");
+    expect(out).toContain("S-1's Build button is enabled for the user");
     expect(status(q.id)).toBe("answered");
     expect(status("S-1")).toBe("draft");
-    user.setStatus({ id: "S-1", status: "approved" });
-    expect(status("S-1")).toBe("approved");
+    user.build({ id: "S-1" });
+    expect(status("S-1")).toBe("queued");
   });
 });
 
@@ -926,11 +923,16 @@ describe("designs", () => {
     expect(pin.n).toBe(1);
     u.note({ spec: "S-1", variant: "b", text: "Too dark overall" });
     expect(() => u.note({ spec: "S-1", text: "no variant named" })).toThrow(/variants A, B/);
+    // S-46 v5: nothing reaches Claude until the review is sent, then as one line.
+    expect(store.takeInbox()).toEqual([]);
+    expect(call("spill_design_feedback", { spec: "S-1" })).not.toContain("Bigger title");
+    expect(u.unsentCount("S-1")).toBe(2);
+    expect(u.sendReview("S-1")).toBe(2);
     const inbox = store.takeInbox();
     expect(inbox.map((e) => [e.actor, e.action, e.detail])).toEqual([
-      ["user", "design_pin", `variant A, pin 1 on ${a} "Home" at (120, 80): Bigger title`],
-      ["user", "design_comment", "variant B, comment c-1: Too dark overall"],
+      ["user", "design_review", `review with 2 notes:\n- variant A, pin 1 on ${a} "Home" at (120, 80): Bigger title\n- variant B, comment c-1: Too dark overall`],
     ]);
+    expect(() => u.sendReview("S-1")).toThrow(/Nothing to send/);
     const fb = call("spill_design_feedback", { spec: "S-1" });
     expect(fb).toContain(`Variant A: waiting\n  Pin 1 on ${a} "Home" at (120, 80): Bigger title`);
     expect(fb).toContain("Variant B: waiting\n  Comment c-1: Too dark overall");
@@ -942,11 +944,33 @@ describe("designs", () => {
     expect(after).toContain("1 open note, 1 resolved.");
   });
 
+  test("review session: unsent notes can be edited or removed, replies wait too, Claude sees only sent ones (S-46 v5)", () => {
+    const a = newId(call("spill_design_create_artboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } }));
+    store.takeInbox();
+    const u = new Designs(store, "user");
+    u.pin({ spec: "S-1", artboard: a, x: 1, y: 2, text: "Typo" });
+    u.pin({ spec: "S-1", artboard: a, x: 3, y: 4, text: "Drop this" });
+    u.editUnsent({ spec: "S-1", pin: 1, text: "Fix the typo" });
+    u.editUnsent({ spec: "S-1", pin: 2, remove: true });
+    expect(u.feedback("S-1").pins.map((p) => [p.n, p.text, p.unsent])).toEqual([[1, "Fix the typo", true]]);
+    u.sendReview("S-1");
+    expect(() => u.editUnsent({ spec: "S-1", pin: 1, text: "late" })).toThrow(/Only an unsent note/);
+    call("spill_design_reply", { spec: "S-1", pin: 1, text: "Fixed" });
+    expect(u.reply({ spec: "S-1", pin: 1, text: "Thanks, also the size" })).toBe("Reply on pin 1 added to the review");
+    expect(call("spill_design_feedback", { spec: "S-1" })).not.toContain("also the size");
+    store.takeInbox();
+    u.sendReview("S-1");
+    expect(store.takeInbox()[0].detail).toBe("review with 1 note:\n- reply on pin 1: Thanks, also the size");
+    expect(call("spill_design_feedback", { spec: "S-1" })).toContain("also the size");
+  });
+
   test("review: Claude resolves comments too; resolved notes leave the feedback list; only Claude resolves", () => {
     const a = newId(call("spill_design_create_artboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } }));
     const u = new Designs(store, "user");
     u.pin({ spec: "S-1", artboard: a, x: 10, y: 10, text: "Move this" });
     u.note({ spec: "S-1", text: "Warmer colors" });
+    expect(handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "spill_design_reply", arguments: { spec: "S-1", comment: "c-1", text: "x" } } }) as any).toMatchObject({ result: { isError: true } });
+    u.sendReview("S-1");
     expect(() => u.reply({ spec: "S-1", comment: "c-1", resolve: true })).toThrow(/Only Claude resolves/);
     expect(call("spill_design_reply", { spec: "S-1", comment: "c-1", text: "Warmed the palette", resolve: true })).toBe("Replied to and resolved comment c-1");
     let fb = call("spill_design_feedback", { spec: "S-1" });
@@ -975,18 +999,22 @@ describe("designs", () => {
   });
 
   // S-47
-  test("approval snapshots the designs; later edits leave the snapshot as approved", () => {
+  test("Build snapshots the designs; later edits leave the snapshot as approved", () => {
     const ab = newId(call("spill_design_create_artboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } }));
     call("spill_design_write_html", { spec: "S-1", target: ab, mode: "insert-children", html: "<p>Before</p>" });
     const u = new Designs(store, "user");
     u.pin({ spec: "S-1", artboard: ab, x: 10, y: 20, text: "Bigger" });
+    u.sendReview("S-1");
     expect(new Designs(store).snapshots("S-1")).toHaveLength(0);
     const q = claude.ask({ title: "Design", blocks: ["S-1"], design: true });
     user.answer({ id: q.id, picks: ["A"] });
-    expect(store.get("S-1").status).toBe("approved");
+    expect(store.get("S-1").status).toBe("draft");
+    expect(new Designs(store).snapshots("S-1")).toHaveLength(0);
+    // S-29 v2: the snapshot is taken at the Build press.
+    user.build({ id: "S-1" });
     const [ref] = new Designs(store).snapshots("S-1");
     expect(ref.seq).toBe(store.events().length - 1);
-    expect(store.events()[ref.seq].detail).toMatch(/-> approved/);
+    expect(store.events()[ref.seq].detail).toMatch(/-> queued/);
     call("spill_design_write_html", { spec: "S-1", target: ab, mode: "insert-children", html: "<p>After</p>" });
     call("spill_design_reply", { spec: "S-1", pin: 1, resolve: true });
     const snap = new Designs(store).readSnapshot(ref.hash)!;
@@ -1053,4 +1081,58 @@ describe("diagnostic log (S-54)", () => {
     expect(log[0].message).toContain("open questions");
     expect(log[1]).toMatchObject({ source: "ui", level: "info", card: "S-1", message: "disabled: Answer the open questions first" });
   });
+});
+
+describe("project brief (S-55)", () => {
+  const call = (name: string, args: object = {}) =>
+    (handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any).result.content[0].text as string;
+
+  test("a board with no cards and no brief is blank, and spill_board says so", () => {
+    rmSync(join(store.cardsDir, "SEC-1.md"));
+    expect(user.blank()).toBe(true);
+    expect(call("spill_board")).toContain("Blank board: waiting for the project brief");
+    user.sendBrief({ text: "# Tide\nA booking tool." });
+    expect(user.blank()).toBe(false);
+    expect(call("spill_board")).toContain("The board is empty.");
+  });
+
+  test("the first brief is saved with its files, clears the draft, and reaches the inbox", () => {
+    const f = store.saveAttachment("notes.pdf", new Uint8Array([1, 2, 3]));
+    store.saveBriefDraft({ text: "# Tide", files: [f] });
+    expect(store.briefDraft()).toEqual({ text: "# Tide", files: [f] });
+    expect(() => claude.sendBrief({ text: "x" })).toThrow("Only the user");
+    expect(() => user.sendBrief({ text: "  " })).toThrow("needs some text");
+    user.sendBrief({ text: "# Tide\nA booking tool.", files: [f] });
+    expect(readFileSync(store.briefPath, "utf8")).toContain(`- ${f}`);
+    expect(store.brief()).toEqual({ text: "# Tide\nA booking tool.", files: [f] });
+    expect(store.briefDraft()).toBeNull();
+    const inbox = call("spill_inbox");
+    expect(inbox).toContain(`brief      -  Project brief: ${store.briefPath} [attached: ${f}]`);
+  });
+
+  test("a changed brief keeps the old one and reaches the inbox with the diff", () => {
+    const f = store.saveAttachment("clip.mov", new Uint8Array([1]));
+    user.sendBrief({ text: "# Tide\nA booking tool.\n- Payments" });
+    expect(() => user.sendBrief({ text: "# Tide\nA booking tool.\n- Payments" })).toThrow("has not changed");
+    call("spill_inbox");
+    user.sendBrief({ text: "# Tide\nA booking tool for schools.\n- Payments\n- Weather holds", files: [f] });
+    expect(readdirSync(join(dir, "briefs")).length).toBe(1);
+    const inbox = call("spill_inbox");
+    expect(inbox).toContain(`Project brief changed: ${store.briefPath}`);
+    expect(inbox).toContain("- A booking tool.\n+ A booking tool for schools.");
+    expect(inbox).toContain("+ - Weather holds");
+    expect(inbox).toContain(`Files added: ${f}`);
+  });
+});
+
+test("a Fix request lets Claude reopen a done spec, once (S-25)", () => {
+  claude.draftSpec({ title: "a" });
+  user.build({ id: "S-1" });
+  claude.setStatus({ id: "S-1", status: "active" });
+  claude.setStatus({ id: "S-1", status: "done" });
+  expect(() => claude.setStatus({ id: "S-1", status: "active" })).toThrow(/Fix request/);
+  user.comment({ id: "S-1", text: "Fix failing check: login works" });
+  claude.setStatus({ id: "S-1", status: "active" });
+  claude.setStatus({ id: "S-1", status: "done" });
+  expect(() => claude.setStatus({ id: "S-1", status: "active" })).toThrow(/Fix request/);
 });

@@ -374,38 +374,53 @@
     ]
   },
   "S-29": {
-    "at": "2026-10-31T10:39:22.080Z",
+    "at": "2026-12-02T10:24:24.269Z",
     "running": false,
     "results": [
       {
-        "name": "Approve shows Build and Reject; Claude does not start the spec",
+        "name": "Draft spec shows Build and Reject, no Approve; Build queues it",
         "pass": true,
-        "detail": "Copy: S-32 approved shows Build/Reject; claude active on approved is refused (test)"
+        "detail": "Board copy: S-56 sheet showed Build (disabled, 'Answer Q-51 to build') and Reject; no Approve button anywhere. After the answer, Build queued it (draft -> queued by user) with the certify sweep."
       },
       {
-        "name": "Build moves the spec to queued and Claude starts it",
+        "name": "Last blocking question answered enables Build, status unchanged",
         "pass": true,
-        "detail": "Build click on copy -> Queued to build; inbox shows approved -> queued; claude can set queued spec active (test)"
+        "detail": "Answering Q-51 left S-56 draft, logged 'auto ready: Ready to build: all questions answered', and the card footer read 'Ready: all questions answered'."
       },
       {
-        "name": "Each D-11 condition alone auto-approves with actor auto and reason",
+        "name": "Parent with all children done goes to done (auto)",
         "pass": true,
-        "detail": "Tests for questions answered, child specs done, requirements met; copy S-33 via Reqs 1-2 done"
+        "detail": "Unit test: 'S-1 draft -> done (auto: all child specs done)'."
       },
       {
-        "name": "A spec blocked by another open question is not auto-approved",
+        "name": "Reqs 1-n done changes no status",
         "pass": true,
-        "detail": "Tests: second open question and open question with all reqs done both hold the spec"
+        "detail": "Unit test."
       },
       {
-        "name": "Design question answered A approves with design approved",
+        "name": "Design pick marks chosen and enables Build; nothing queued",
         "pass": true,
-        "detail": "Copy: Q-12 Answer A in the app -> S-31 Auto-approved, design approved; B leaves it draft (test)"
+        "detail": "Board copy: answering Q-52 with A marked the design chosen, logged a ready line, left S-57 draft with Build enabled, and took no snapshot."
       },
       {
-        "name": "Rejecting an approved spec works",
+        "name": "Approved version and design snapshot taken at Build",
         "pass": true,
-        "detail": "Copy: S-33 approved -> Reject with reason -> rejected"
+        "detail": "Unit test: snapshot seq is the '-> queued' event; versions count -> queued as the approval point."
+      },
+      {
+        "name": "spill approve S-n queues like spill build",
+        "pass": true,
+        "detail": "CLI approve and POST /approve both call Board.build; unit test: approving queues."
+      },
+      {
+        "name": "Reject on a queued spec",
+        "pass": true,
+        "detail": "Board copy: S-56 queued -> rejected: test reject."
+      },
+      {
+        "name": "Unit tests",
+        "pass": true,
+        "detail": "81 pass."
       }
     ]
   },
@@ -447,33 +462,38 @@
     ]
   },
   "S-31": {
-    "at": "2026-11-02T08:37:31.480Z",
+    "at": "2026-12-02T10:40:55.475Z",
     "running": false,
     "results": [
       {
-        "name": "Idle board shows the summary",
+        "name": "Open panel shows no Recent decisions group on a board with decisions",
         "pass": true,
-        "detail": "No active spec, no spotlight: Pending approval, Up next, Last built, Recent decisions"
+        "detail": "Board copy with 47 decisions: groups were Building, Pending approval, Last built"
       },
       {
-        "name": "Spotlit queued spec shown once",
+        "name": "Queued spec in the spotlight shows only there",
         "pass": true,
-        "detail": "S-29 in the spotlight was left out of Up next"
+        "detail": "Unchanged code (inSpotlight filter)"
       },
       {
-        "name": "Chevron collapses to counts",
+        "name": "No decisions chip in the open or collapsed panel",
         "pass": true,
-        "detail": "One chip per non-empty group; 42px tall row"
+        "detail": "Open and collapsed chips: build, q, pend, built"
       },
       {
-        "name": "Collapse remembered, no auto-expand",
+        "name": "Collapse remembered across reloads",
         "pass": true,
-        "detail": "Stayed collapsed after reload and after a spotlight change"
+        "detail": "Unchanged code"
       },
       {
         "name": "Building chip states",
         "pass": true,
-        "detail": "Spinner while building, amber Q-15 chip and border when held, dashed 3h chip when quiet"
+        "detail": "Unchanged code; spinning build chip shown"
+      },
+      {
+        "name": "Search D- still lists every decision",
+        "pass": true,
+        "detail": "Search D- listed all 47 decisions; bun test 82 pass"
       }
     ]
   },
@@ -773,74 +793,58 @@
     ]
   },
   "S-45": {
-    "at": "2026-11-24T12:16:16.352Z",
+    "at": "2026-12-02T10:03:16.743Z",
     "running": false,
     "results": [
       {
-        "name": "3 artboards, no variants: Open board shows and opens all three",
+        "name": "One title row in the app: traffic lights, page title, buttons on the right, no second header",
         "pass": true,
-        "detail": "Board copy :4793, S-11 with 3 artboards: section shows Open board; ?designs=S-11 shows 3 artboards on one canvas"
+        "detail": "Test instance of the new build on a board copy; window captured"
       },
       {
-        "name": "Previous / Next with n of m, disabled at the ends",
+        "name": "The row is a drag region in the app",
         "pass": true,
-        "detail": "2 of 3 -> Next -> 3 of 3 (Next disabled) -> Previous -> 2 of 3 -> 1 of 3 (Previous disabled)"
+        "detail": "Bar, title spans and spacer carry data-tauri-drag-region; an actual drag was not performed"
       },
       {
-        "name": "Unsent note kept while stepping",
+        "name": "From spill serve in a browser the row is the top of the page",
         "pass": true,
-        "detail": "\"half typed\" still in the box after Next and Previous. Checks 1-7 not rerun (that code is unchanged); 77 tests pass."
+        "detail": "No drag attribute, normal padding"
+      },
+      {
+        "name": "Unit tests (80)",
+        "pass": true
       }
     ]
   },
   "S-46": {
-    "at": "2026-11-15T07:26:01.341Z",
+    "at": "2026-12-02T10:12:47.895Z",
     "running": false,
     "results": [
       {
-        "name": "Shift+click pin in both views; plain click with the pointer opens no note box",
+        "name": "Check 10: review session",
         "pass": true,
-        "detail": "Board copy: a plain click with the pointer tool picked variant B on the whole board and did nothing on one artboard; no note box either time. The Shift+click path is unchanged."
+        "detail": "Board copy: two pins and a comment; events.jsonl got nothing; the footer showed Send review (n); a reload kept them marked Not sent; Cmd+Enter sent one design_review line listing every note, and the marks cleared."
       },
       {
-        "name": "Cursor: pointer without Shift, comment cursor with Shift",
+        "name": "Check 11: panel hidden until a note",
         "pass": true,
-        "detail": "Unchanged with the pointer tool (one artboard keeps its grab cursor for panning)."
+        "detail": "No panel with no notes; it appeared with the first saved pin; Remove took a note out."
       },
       {
-        "name": "No Accept or Reject in the viewer",
+        "name": "Check 12: short hint",
         "pass": true,
-        "detail": "Unchanged."
+        "detail": "Shift+click to pin, C to comment, Drag to pan, Cmd+scroll to zoom, Arrows to step, Esc to close"
       },
       {
-        "name": "Design question options and chosen variant",
+        "name": "Check 6: Claude resolves after send",
         "pass": true,
-        "detail": "Unchanged; unit tests pass (69)."
+        "detail": "spill_design_reply resolved the sent pin on the copy."
       },
       {
-        "name": "Approve disabled while the design question is open; Open designs",
+        "name": "Check 7 and unit tests",
         "pass": true,
-        "detail": "Unchanged."
-      },
-      {
-        "name": "Replies show; resolving clears pins and comments",
-        "pass": true,
-        "detail": "Unchanged."
-      },
-      {
-        "name": "Feedback lists open notes and a resolved count",
-        "pass": true,
-        "detail": "Unchanged; unit tests pass."
-      },
-      {
-        "name": "C: plain click pins with the comment cursor; V: back to pointer; hint follows",
-        "pass": true,
-        "detail": "Board copy, whole board and one artboard: after C, a plain click opened the note box and the cursor (including inside the design) was the comment cursor; after V, a plain click picked a variant again with the pointer cursor. The hint and panel hint switched between 'Shift+click to pin a note, C for comment tool' and 'Click to pin a note, V for pointer'."
-      },
-      {
-        "name": "Typing c or v in a note box, or Cmd+C, keeps the tool; reopening starts on the pointer",
-        "pass": true,
-        "detail": "Typed 'cv test' into the note box: the text landed and the tool stayed. Cmd+C left the comment tool on. Each new design window starts on the pointer, and the tool resets whenever the viewer opens."
+        "detail": "Feedback for Claude hides unsent notes; 81 tests pass."
       }
     ]
   },
@@ -1017,6 +1021,32 @@
         "name": "Log under ~/.spill/logs, nothing in git status",
         "pass": true,
         "detail": "File is <log dir>/<project>-<hash>.log; tests use a temp log dir; the repo has no .spill/logs and git status shows no log file."
+      }
+    ]
+  },
+  "S-55": {
+    "at": "2026-12-02T10:51:02.648Z",
+    "running": false,
+    "results": [
+      {
+        "name": "v4 header, placeholder and padding",
+        "pass": true,
+        "detail": "Board copy (browser) and the app's WebKit view on a blank board: one header row with the 15px title and the close button at the top right (8px), a line, the text with 20px padding, placeholder 'Describe the project and add necessary files', bottom row 16px 20px."
+      },
+      {
+        "name": "Open from the menu: caret in the box (browser)",
+        "pass": true,
+        "detail": "Opened from the project menu and typed without clicking: the text landed in the box."
+      },
+      {
+        "name": "Caret in the box in the Spill app (WebKit)",
+        "pass": true,
+        "detail": "Real Spill app, opened from the project menu: caret blinks at the start of the empty box without a click; typing '- a **b** c' formats as you type with the caret staying at the end; the source keeps its marks."
+      },
+      {
+        "name": "Unit tests",
+        "pass": true,
+        "detail": "82 pass."
       }
     ]
   }

@@ -72,13 +72,13 @@ const PROGRESS_NUDGE = (id: string) => `\nProgress: you have reported no step on
 export const TOOLS: Tool[] = [
   {
     name: "spill_board",
-    description: "Summary of every card on the board: id, status, version (specs: v2, or \"v3 new\" when a newer version waits for approval), title, section.",
+    description: "Summary of every card on the board: id, status, version (specs: v2, or \"v3 new\" when a newer version waits for the user's Build), title, section.",
     inputSchema: { type: "object", properties: {} },
-    run: (b) => [rejectionLine(b), focusLine(b.focus()), "", b.board().map((c) => summary(c, c.kind === "spec" ? b.versionLabel(c) : undefined)).join("\n") || "The board is empty."].filter((l) => l !== null).join("\n"),
+    run: (b) => [rejectionLine(b), focusLine(b.focus()), "", b.board().map((c) => summary(c, c.kind === "spec" ? b.versionLabel(c) : undefined)).join("\n") || (b.blank() ? "Blank board: waiting for the project brief. Ask the user to write it in Spill, and draft nothing until it arrives." : "The board is empty.")].filter((l) => l !== null).join("\n"),
   },
   {
     name: "spill_get",
-    description: "Read one card in full, with its links, comments and the files recorded for it. For a spec whose text changed since it was approved, it ends with those changes, so you can explain them.",
+    description: "Read one card in full, with its links, comments and the files recorded for it. For a spec whose text changed since it was last built, it ends with those changes, so you can explain them.",
     inputSchema: { type: "object", properties: { id: str }, required: ["id"] },
     run: (b, a) => {
       const c = b.get(a.id);
@@ -106,7 +106,7 @@ export const TOOLS: Tool[] = [
         section: str,
         blocks: { ...strList, description: "Spec IDs this question blocks. Always set it when the question stops work on a spec, including an active one." },
         multi: { type: "boolean", description: "The user may pick several options (multi select). Default: pick one." },
-        design: { type: "boolean", description: "The spec's design sign-off. Options are built from its designs (and rebuilt on spill_update and on reopen); a picked variant (or Approve this design) approves the spec. Never list options in the body." },
+        design: { type: "boolean", description: "The spec's design sign-off. Options are built from its designs (and rebuilt on spill_update and on reopen); a picked variant (or Approve this design) marks it chosen and enables the spec's Build. Never list options in the body." },
       },
       required: ["title"],
     },
@@ -124,14 +124,14 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "spill_update",
-    description: "Edit a card's title, body, or section. Body replaces the whole card text above the comments; on a design question the options are rebuilt from the designs, so leave them out. Changing what an approved, queued, active or done spec requires needs approval again: set it to draft in the same step and comment what changed.",
+    description: "Edit a card's title, body, or section. Body replaces the whole card text above the comments; on a design question the options are rebuilt from the designs, so leave them out. Changing what a queued, active or done spec requires needs the user's Build again: set it to draft in the same step and comment what changed.",
     inputSchema: { type: "object", properties: { id: str, title: str, body: str, section: str }, required: ["id"] },
     run: (b, a) => {
       const before = a.body !== undefined ? b.get(a.id) : undefined;
       const c = b.update(a);
       const hint =
         c.kind === "spec" && before && before.body !== c.body && ["approved", "queued", "active", "done"].includes(c.status)
-          ? `\n${c.id} is ${c.status} and its text changed. If this changes what it requires, set it to draft now (spill_set_status ${c.id} draft) and comment what changed: the user must approve it again before you build the change.`
+          ? `\n${c.id} is ${c.status} and its text changed. If this changes what it requires, set it to draft now (spill_set_status ${c.id} draft) and comment what changed: the user must press Build again before you build the change.`
           : "";
       return `Updated ${summary(c)}${hint}`;
     },
@@ -159,7 +159,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "spill_link",
-    description: "Link two cards: blocks, answers, depends_on, or follows. The inverse link is added for blocks, answers and follows. A question that stops work on a spec must block it, even an active one. depends_on makes the spec a child of the target (drawn under it; the parent auto-approves when every child spec is done): use it only for parts of a bigger spec, never for order or prerequisites. follows marks a spec as branched from a done spec (drawn next to it).",
+    description: "Link two cards: blocks, answers, depends_on, or follows. The inverse link is added for blocks, answers and follows. A question that stops work on a spec must block it, even an active one. depends_on makes the spec a child of the target (drawn under it; the parent goes to done by itself when every child spec is done): use it only for parts of a bigger spec, never for order or prerequisites. follows marks a spec as branched from a done spec (drawn next to it).",
     inputSchema: { type: "object", properties: { from: str, type: { type: "string", enum: ["blocks", "answers", "depends_on", "follows"] }, to: str }, required: ["from", "type", "to"] },
     run: (b, a) => {
       b.link(a);
@@ -178,14 +178,14 @@ export const TOOLS: Tool[] = [
   {
     name: "spill_record",
     description:
-      "Record a D-n decision. When it answers a question, pass that Q-n; the question is closed as answered. A free answer to a question (a redirect) that gives an answer of its own is recorded here too; one that says the question is wrong or unclear is not a decision. Recording an answer to a design question marks no variant chosen and approves nothing: tell the user the spec's Approve button is now enabled.",
+      "Record a D-n decision. When it answers a question, pass that Q-n; the question is closed as answered. A free answer to a question (a redirect) that gives an answer of its own is recorded here too; one that says the question is wrong or unclear is not a decision. Recording an answer to a design question marks no variant chosen and builds nothing: tell the user the spec's Build button is now enabled.",
     inputSchema: { type: "object", properties: { title: str, body: str, question: str, section: str }, required: ["title"] },
     run: (b, a) => {
       const d = b.record(a);
       // A recorded answer to a design question approves nothing; say what the user does next.
       const q = a.question ? b.get(a.question) : undefined;
       const spec = q?.design ? q.links.find((l) => l.type === "blocks")?.target : undefined;
-      return `Recorded ${summary(d)}${spec ? `\n${q!.id} is answered, so ${spec}'s Approve button is enabled for the user. This answer marks no variant chosen and does not approve ${spec}: tell the user to press Approve.` : ""}`;
+      return `Recorded ${summary(d)}${spec ? `\n${q!.id} is answered, so ${spec}'s Build button is enabled for the user. This answer marks no variant chosen and builds nothing: tell the user to press Build when ready.` : ""}`;
     },
   },
   {
@@ -293,7 +293,7 @@ export const TOOLS: Tool[] = [
   {
     name: "spill_inbox",
     description:
-      'What the user changed since your last inbox call: approvals (actor "auto" for automatic ones), Build presses ("approved -> queued": start that spec), rejections, reverts (status lines ending "(reverted)": stop work), answers, redirects (action "redirect": the user answered in their own words; record it, drop the question, or rewrite it, depending on what they said), comments (including "Fix failing check: <name>" requests), update requests on done specs (action "update_request": decide whether it fits the spec as written, needs a question, needs the spec updated and re-approved, or is too big), new questions, and board-level messages (answer those with spill_reply; files the user attached are listed as "[attached: path, ...]", read them). Call at the start of every session and between steps.',
+      'What the user changed since your last inbox call: Build presses ("-> queued": start that spec), ready notes (actor "auto", action "ready": a spec was settled and its Build is enabled; not a go), rejections, reverts (status lines ending "(reverted)": stop work), answers, redirects (action "redirect": the user answered in their own words; record it, drop the question, or rewrite it, depending on what they said), comments (including "Fix failing check: <name>" requests), update requests on done specs (action "update_request": decide whether it fits the spec as written, needs a question, needs the spec updated and re-approved, or is too big), new questions, board-level messages (answer those with spill_reply; files the user attached are listed as "[attached: path, ...]", read them), and the project brief (action "brief": "Project brief: path" is the first one, build the board from it; "Project brief changed: path" comes with the diff and the files added or removed, bring the board in line with it). Call at the start of every session and between steps.',
     inputSchema: { type: "object", properties: {} },
     run: (b) => {
       const events = b.inbox();
@@ -397,7 +397,7 @@ function designTools(): Tool[] {
     {
       name: "spill_design_feedback",
       description:
-        "The user's review of a spec's designs: which variant (or the whole design) the design question chose, if answered; every open pin with its number, artboard, position (x, y in artboard px from the top left) and note; open comments; the replies on each; and a count of resolved notes (resolved ones are cleared from the user's view and not listed). Pins and comments also reach spill_inbox. Work through the open notes: change the design for each, then reply with what changed and resolve it in the same spill_design_reply call. Leave a note open only when you need the user's answer; reply with the question.",
+        "The user's review of a spec's designs: which variant (or the whole design) the design question chose, if answered; every open pin with its number, artboard, position (x, y in artboard px from the top left) and note; open comments; the replies on each; and a count of resolved notes (resolved ones are cleared from the user's view and not listed). Notes reach you only after the user sends the review, as one design_review line in spill_inbox; notes still being written are not listed. Work through the open notes: change the design for each, then reply with what changed and resolve it in the same spill_design_reply call. Leave a note open only when you need the user's answer; reply with the question.",
       inputSchema: { type: "object", properties: { spec }, required: ["spec"] },
       run: (b, a) => {
         const f = d(b).feedback(a.spec);

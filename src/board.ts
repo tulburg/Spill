@@ -44,10 +44,10 @@ export class Board {
     return this.actor === "user" ? "User" : "Claude";
   }
 
-  private addComment(card: Card, text: string): void {
+  private addComment(card: Card, text: string, who = this.who()): void {
     let c = card.comments;
     if (c && !c.endsWith("\n")) c += "\n";
-    card.comments = `${c}- ${this.who()} (${today()}): ${text.trim()}\n`;
+    card.comments = `${c}- ${who} (${today()}): ${text.trim()}\n`;
   }
 
   private addLink(card: Card, type: string, target: string): void {
@@ -181,18 +181,18 @@ export class Board {
     const valid = this.validStatuses(card.kind);
     if (!valid.length) throw new Error(`${card.kind} cards have no status to set`);
     if (!valid.includes(args.status)) throw new Error(`${args.status} is not a ${card.kind} status (${valid.join(", ")})`);
-    if (this.actor === "claude" && cfg.userOnlyStatuses.includes(args.status))
-      throw new Error(`Only the user can set ${args.status}. Ask them to run: spill ${args.status === "approved" ? "approve" : "reject"} ${card.id}`);
+    if (this.actor === "claude" && (cfg.userOnlyStatuses.includes(args.status) || args.status === "queued"))
+      throw new Error(`Only the user can set ${args.status}. Ask them to press ${args.status === "rejected" ? "Reject" : "Build"} on ${card.id}`);
+    // S-29 v2 (D-45): approving and queueing are one press, Build.
+    if (card.kind === "spec" && (args.status === "approved" || args.status === "queued")) return this.build({ id: card.id, note: args.note });
     if (args.status === "active" && card.kind === "spec") {
       const active = this.store.all().filter((c) => c.kind === "spec" && c.status === "active" && c.id !== card.id);
       if (active.length >= cfg.maxActiveSpecs)
         throw new Error(`Already ${active.length} active (${active.map((c) => c.id).join(", ")}); maxActiveSpecs is ${cfg.maxActiveSpecs}`);
     }
-    // S-29: approved, then the user presses Build. Claude starts only queued specs.
-    if (args.status === "queued" && card.status !== "approved") throw new Error(`${card.id} is ${card.status}; only an approved spec can be queued to build`);
     // S-33: an open update request on a done spec lets Claude build it again without a new approval.
-    if (args.status === "active" && this.actor === "claude" && card.status !== "queued" && !(card.status === "done" && this.pendingUpdate(card)))
-      throw new Error(`${card.id} is ${card.status}; start only specs the user queued with Build, or a done spec with an open update request`);
+    if (args.status === "active" && this.actor === "claude" && card.status !== "queued" && !(card.status === "done" && (this.pendingUpdate(card) || this.fixRequested(card))))
+      throw new Error(`${card.id} is ${card.status}; start only specs the user queued with Build, or a done spec with an open update request or Fix request`);
     // S-35: only a done spec whose replacement the user confirmed (answer A) becomes replaced.
     let replacedBy: string | undefined;
     if (args.status === "replaced") {
@@ -227,37 +227,55 @@ export class Board {
     this.store.log({ actor: this.actor, action: "status", card: card.id, detail: `${from} -> ${args.status}${args.note ? `: ${args.note}` : ""}` });
     // S-48 req 2: each build (first or update) starts with an empty todo list.
     if (args.status === "active" && card.kind === "spec") this.store.saveTodos(card.id, null);
-    // S-47 (D-35): approval keeps the spec's designs as they were approved.
-    if (args.status === "approved" && card.kind === "spec") new Designs(this.store).snapshot(card.id, this.store.events().length - 1);
-    // D-11: the last child spec done approves the parent.
+    // S-29 v2: the last child spec done finishes the parent overview.
     if (args.status === "done" && card.kind === "spec")
       for (const p of card.links.filter((l) => l.type === "depends_on").map((l) => this.store.all().find((c) => c.id === l.target))) {
         if (p?.kind !== "spec") continue;
         const kids = this.store.all().filter((c) => c.kind === "spec" && c.links.some((l) => l.type === "depends_on" && l.target === p.id));
-        if (kids.every((k) => k.status === "done")) this.autoApprove(p, "all child specs done");
+        if (kids.every((k) => k.status === "done")) this.autoDone(p);
       }
     return card;
   }
 
-  // S-29: the user presses Build on an approved spec; Claude builds queued specs in this order.
-  build(args: { id: string }): Card {
-    if (this.actor !== "user") throw new Error("Only the user can queue a spec to build");
-    return this.setStatus({ id: args.id, status: "queued" });
+  // S-29 v2 (D-45): Build approves and queues a spec in one press. Claude builds queued specs in this order.
+  build(args: { id: string; note?: string }): Card {
+    if (this.actor !== "user") throw new Error("Only the user can press Build");
+    const card = this.store.get(args.id);
+    if (card.kind !== "spec") throw new Error(`${card.id} is a ${card.kind}; only specs are built`);
+    if (!["draft", "discussing", "approved"].includes(card.status)) throw new Error(`${card.id} is ${card.status}; Build works on a draft or discussing spec`);
+    // S-21: an open question (design questions included) blocks Build.
+    const open = this.openQuestions(card);
+    if (open.length) throw new Error(`${card.id} has open questions: ${open.join(", ")}. Answer them first.`);
+    const from = card.status;
+    card.status = "queued";
+    if (args.note) this.addComment(card, args.note);
+    this.store.save(card);
+    this.store.log({ actor: this.actor, action: "status", card: card.id, detail: `${from} -> queued${args.note ? `: ${args.note}` : ""}` });
+    // S-47 (D-35): the Build press keeps the spec's designs as they were built from.
+    new Designs(this.store).snapshot(card.id, this.store.events().length - 1);
+    return card;
   }
 
-  // D-11: approve a draft or discussing spec when nothing still blocks it. Logged as actor "auto".
-  private autoApprove(card: Card, reason: string): boolean {
+  // S-29 v2: something settled a spec (its last question answered, a design picked). Nothing is approved;
+  // the card notes it is ready and Build is enabled. Logged as actor "auto", action "ready".
+  private markReady(card: Card, reason: string): boolean {
     const fresh = this.store.get(card.id);
     if (fresh.kind !== "spec" || !["draft", "discussing"].includes(fresh.status) || this.openQuestions(fresh).length) return false;
-    if (new Designs(this.store).awaitingReview(fresh.id)) return false;
-    const from = fresh.status;
-    fresh.status = "approved";
-    let c = fresh.comments;
-    if (c && !c.endsWith("\n")) c += "\n";
-    fresh.comments = `${c}- Auto (${today()}): Approved, ${reason}\n`;
+    this.addComment(fresh, `Ready: ${reason}`, "Auto");
     this.store.save(fresh);
-    this.store.log({ actor: "auto", action: "status", card: fresh.id, detail: `${from} -> approved (auto: ${reason})` });
-    new Designs(this.store).snapshot(fresh.id, this.store.events().length - 1);
+    this.store.log({ actor: "auto", action: "ready", card: fresh.id, detail: `Ready to build: ${reason}` });
+    return true;
+  }
+
+  // S-29 v2: an overview spec whose child specs are all done has nothing of its own to build.
+  private autoDone(card: Card): boolean {
+    const fresh = this.store.get(card.id);
+    if (fresh.kind !== "spec" || !["draft", "discussing", "approved"].includes(fresh.status) || this.openQuestions(fresh).length) return false;
+    const from = fresh.status;
+    fresh.status = "done";
+    this.addComment(fresh, "Done, all child specs done", "Auto");
+    this.store.save(fresh);
+    this.store.log({ actor: "auto", action: "status", card: fresh.id, detail: `${from} -> done (auto: all child specs done)` });
     return true;
   }
 
@@ -289,6 +307,13 @@ export class Board {
     return card;
   }
 
+  // S-25: the user pressed Fix on a failing check ("Fix failing check: <name>") since the spec was last moved.
+  fixRequested(card: Card): boolean {
+    const evs = this.store.events().filter((e) => e.card === card.id);
+    const last = evs.findLastIndex((e) => e.action === "status");
+    return evs.slice(last + 1).some((e) => e.actor === "user" && e.action === "comment" && /^Fix failing check:/.test(e.detail ?? ""));
+  }
+
   pendingUpdate(card: Card): { texts: string[]; at: string } | null {
     return pendingUpdate(card, this.store.all(), this.store.events());
   }
@@ -297,7 +322,7 @@ export class Board {
   versions(card: Card): (Version & { approved: boolean; v: number; edit: number })[] {
     const vs = this.store.versions(card.id);
     const events = this.store.events();
-    const approval = events.findLastIndex((e) => e.card === card.id && e.action === "status" && /-> approved/.test(e.detail ?? ""));
+    const approval = events.findLastIndex((e) => e.card === card.id && e.action === "status" && /-> (approved|queued)/.test(e.detail ?? ""));
     const approvedAt = approval >= 0 ? events[approval].at : undefined;
     const ai = approvedAt ? vs.findLastIndex((v) => (v.seq !== undefined ? v.seq <= approval : v.at <= approvedAt)) : -1;
     const rounds = this.rounds(card.id, vs);
@@ -333,7 +358,7 @@ export class Board {
   private approvalSeqs(id: string): number[] {
     return this.store
       .events()
-      .map((e, i) => (e.card === id && e.action === "status" && /-> approved/.test(e.detail ?? "") ? i : -1))
+      .map((e, i) => (e.card === id && e.action === "status" && /-> (approved|queued)/.test(e.detail ?? "") ? i : -1))
       .filter((i) => i >= 0);
   }
 
@@ -488,11 +513,7 @@ export class Board {
     this.addComment(card, args.text);
     this.store.save(card);
     this.store.log({ actor: this.actor, action: "comment", card: card.id, detail: args.text.trim() });
-    // D-11: Claude's "Reqs 1-n done" covering every requirement approves the spec.
-    if (this.actor === "claude" && card.kind === "spec") {
-      const p = reqProgress(card);
-      if (p.total && p.done === p.total) this.autoApprove(card, "all requirements met");
-    }
+    // S-29 v2: "Reqs 1-n done" only fills the progress bar; it changes no status.
     return this.store.get(card.id);
   }
 
@@ -550,7 +571,7 @@ export class Board {
       return d;
     }
     // S-46: a design question answered with a variant (or "Approve this design") records the choice
-    // and approves the spec; "Needs changes" (or a free answer) leaves it waiting.
+    // and enables Build (S-29 v2); "Needs changes" (or a free answer) leaves it waiting.
     if (q?.design) {
       const spec = q.links.find((l) => l.type === "blocks")?.target;
       const m = /^[A-Z]\.\s+(?:Variant ([A-Z])\b|(Approve this design))/.exec(d.title);
@@ -562,15 +583,15 @@ export class Board {
           this.store.save(q);
           return d;
         }
-        this.autoApprove(this.store.get(spec), m[1] ? `design approved (variant ${m[1]})` : "design approved");
+        this.markReady(this.store.get(spec), m[1] ? `design chosen (variant ${m[1]})` : "design approved");
       }
       return d;
     }
-    // D-11 / S-29: the last blocking question answered approves the spec.
-    // S-35: a replacement answer settles the old spec only; the replacement still needs its own approval.
+    // S-29 v2: the last blocking question answered enables Build; it approves nothing.
+    // S-35: a replacement answer settles the old spec only; the replacement still needs its own Build.
     if (q && !q.links.some((l) => l.type === "replaces"))
       for (const id of q.links.filter((l) => l.type === "blocks").map((l) => l.target))
-        if (this.store.has(id)) this.autoApprove(this.store.get(id), "all questions answered");
+        if (this.store.has(id)) this.markReady(this.store.get(id), "all questions answered");
     return d;
   }
 
@@ -709,7 +730,41 @@ export class Board {
     this.store.log({ actor: this.actor, action: this.actor === "user" ? "message" : "reply", card: "-", detail: `${(text ?? "").trim()}${files}`.trim(), ...(t ? { thread: t } : {}) });
   }
 
-  setFocus(args: { discussing?: string[]; next?: string[]; note?: string; clear?: boolean }): Focus | null {
+  // S-55: a board is blank until it has a card or a brief.
+  blank(): boolean {
+    return this.store.all().length === 0 && !this.store.brief();
+  }
+
+  // S-55: the user sends the project brief. The first one asks Claude to build the board from it;
+  // a changed one reaches Claude with the diff from the previous brief and the files added or removed.
+  sendBrief(args: { text: string; files?: string[] }): void {
+    if (this.actor !== "user") throw new Error("Only the user sends the project brief");
+    const next = { text: (args.text ?? "").trimEnd(), files: args.files ?? [] };
+    if (!next.text.trim()) throw new Error("The brief needs some text");
+    const prev = this.store.brief();
+    if (prev && prev.text === next.text && prev.files.join("\n") === next.files.join("\n")) throw new Error("The brief has not changed");
+    this.store.saveBrief(next);
+    this.store.saveBriefDraft(null);
+    const path = this.store.briefPath;
+    let detail: string;
+    if (!prev) detail = `Project brief: ${path}${next.files.length ? ` [attached: ${next.files.join(", ")}]` : ""}`;
+    else {
+      const lines: string[] = [];
+      for (const l of lineDiff(prev.text, next.text)) {
+        if (l.op === "add") lines.push(`+ ${l.text}`);
+        else if (l.op === "del") lines.push(`- ${l.text}`);
+        else if (l.op === "mod") lines.push(`- ${(l.segs ?? []).filter((s) => s.op !== "add").map((s) => s.text).join("")}`, `+ ${l.text}`);
+      }
+      const added = next.files.filter((f) => !prev.files.includes(f));
+      const removed = prev.files.filter((f) => !next.files.includes(f));
+      if (added.length) lines.push(`Files added: ${added.join(", ")}`);
+      if (removed.length) lines.push(`Files removed: ${removed.join(", ")}`);
+      detail = `Project brief changed: ${path}\n${lines.join("\n")}`;
+    }
+    this.store.log({ actor: this.actor, action: "brief", card: "-", detail });
+  }
+
+  setFocus(args:{ discussing?: string[]; next?: string[]; note?: string; clear?: boolean }): Focus | null {
     if (args.clear) {
       this.store.saveFocus(null);
       this.store.log({ actor: this.actor, action: "focus", card: "-", detail: "cleared" });

@@ -27,7 +27,7 @@ Prose (chat replies, commit messages, PR text, markdown, comments):
 - Match the style of the code you're editing.
 - Verify a change by running it (tests, the app, the browser), not by reading it.
 - UI design changes are drawn first, then built. Spec designs are drawn and reviewed in Spill itself, owned by the spec (D-31, S-42); Paper and OpenDraw are no longer used for them. Draw them with the spill_design tools on the spec.
-- Test Approve and Reject on a copy of the board (`.spill/` copied to a scratch folder, served on
+- Test Build and Reject on a copy of the board (`.spill/` copied to a scratch folder, served on
   another port), never on the real board.
 
 ## 4. Specs live in Spill
@@ -42,8 +42,8 @@ The short version:
   leave a spec `active` when you are not building it. When you stop for any reason (done, waiting
   on the user, blocked, switching away), move it in the same step: `done`, a question that blocks
   it, or back to `discussing`. Check every active spec before ending a turn.
-- **Specs before code.** No feature code without an `approved` spec. Draft it on the board first.
-- **Build means build.** Approved is not a go. When the user presses Build (the spec is `queued`),
+- **Specs before code.** No feature code without a spec the user pressed Build on (`queued`). Draft it on the board first.
+- **Build means build.** Build is the one go (no separate approve step). When the user presses Build (the spec is `queued`),
   start building it without waiting to be asked (one active spec at a time, in the order queued).
 - **Too large? Recommend a split.** At any point before a spec is done, if it has grown too large
   to build and check as one piece, ask on the board to break it into smaller specs, naming them.
@@ -57,7 +57,7 @@ The short version:
   an answer of the user's own is recorded as the decision; "this shouldn't be a question" drops the
   question (comment why); only an unclear question is rewritten and reopened. Never open a new
   question for the same thing.
-- **Never approve or reject your own cards.** Only the user moves a card to `approved`, `queued` or `rejected`
-  (the board can also auto-approve; that is not you).
+- **Never build or reject your own cards.** Only the user moves a card to `queued` or `rejected`
+  (the board marks a settled spec ready and finishes overviews whose children are done; that is not you).
 - If the Spill MCP server is not connected, use the file fallback in `.spill/` described in
   `SPILL.md`, and say so once.

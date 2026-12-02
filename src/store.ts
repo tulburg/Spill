@@ -120,6 +120,23 @@ export function formatCard(c: Card): string {
   return `---\n${fm}\n---\n${body}## Comments\n${c.comments}`;
 }
 
+// S-55: the project brief: Markdown text and the absolute paths of its attached files.
+export interface Brief {
+  text: string;
+  files: string[];
+}
+const BRIEF_MARK = "<!-- spill: attachments -->";
+export function briefFile(b: Brief): string {
+  const text = b.text.trimEnd();
+  return b.files.length ? `${text}\n\n${BRIEF_MARK}\n## Attachments\n${b.files.map((f) => `- ${f}`).join("\n")}\n` : `${text}\n`;
+}
+export function parseBrief(raw: string): Brief {
+  const i = raw.indexOf(BRIEF_MARK);
+  if (i < 0) return { text: raw.trimEnd(), files: [] };
+  const files = raw.slice(i + BRIEF_MARK.length).split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2).trim());
+  return { text: raw.slice(0, i).trimEnd(), files };
+}
+
 export interface Config {
   project: string;
   statuses: { spec: string[]; question: string[] };
@@ -333,6 +350,34 @@ export class Store {
     const all = this.checks();
     all[id] = run;
     writeFileSync(join(this.dir, "checks.json"), JSON.stringify(all, null, 2) + "\n");
+  }
+
+  // S-55: the project brief. BRIEF.md holds the text, then its attachment paths after a marker line.
+  get briefPath(): string {
+    return join(this.dir, "BRIEF.md");
+  }
+  brief(): Brief | null {
+    if (!existsSync(this.briefPath)) return null;
+    return parseBrief(readFileSync(this.briefPath, "utf8"));
+  }
+  // The previous brief is kept under .spill/briefs/<time>.md before it is overwritten.
+  saveBrief(b: Brief): void {
+    if (existsSync(this.briefPath)) {
+      const dir = join(this.dir, "briefs");
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}.md`), readFileSync(this.briefPath));
+    }
+    writeFileSync(this.briefPath, briefFile(b));
+  }
+  // An unsent brief, saved as the user types so it survives quitting.
+  briefDraft(): Brief | null {
+    const f = join(this.dir, "brief-draft.md");
+    return existsSync(f) ? parseBrief(readFileSync(f, "utf8")) : null;
+  }
+  saveBriefDraft(b: Brief | null): void {
+    const f = join(this.dir, "brief-draft.md");
+    if (b) writeFileSync(f, briefFile(b));
+    else if (existsSync(f)) rmSync(f);
   }
 
   // S-8: a file sent with a message, saved under .spill/attachments/. Returns its absolute path.

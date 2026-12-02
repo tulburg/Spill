@@ -37,31 +37,34 @@ IDs are assigned by Spill, are never reused, and are how everyone refers to a ca
 ### Statuses
 
 ```
-draft -> discussing -> approved -> queued -> active -> done
+draft -> discussing -> queued -> active -> done
                     \-> rejected
 ```
 
 - `draft`: written by Claude or the user, not yet looked at.
 - `discussing`: under conversation right now. Comments go on the card.
-- `approved`: the spec is agreed, but not yet a go to build. The user approves, or the board
-  approves it by itself (actor `auto`, shown as "approved (auto: reason)" in `spill_inbox`) when,
-  with nothing else open, the last blocking question is answered, every child spec is done, or your
-  "Reqs 1-n done" covers every requirement. Never set it yourself.
-- `queued`: the user pressed **Build** (`spill build`). **Build means build**: start queued specs
-  without being asked, one at a time, in the order Build was pressed. Approved alone is not a go.
-  **Only the user sets this.**
-- Reverted: the user can take an `approved`, `queued`, `active` or `done` spec back to `discussing`
+- `queued`: the user pressed **Build** (`spill build`; `spill approve` is an alias). Build is the
+  one go (S-29, D-45): one press approves and queues the spec, and there is no separate approve
+  step. **Build means build**: start queued specs without being asked, one at a time, in the order
+  Build was pressed. **Only the user sets this.**
+- Ready: nothing is approved automatically. When a spec is settled (its last blocking question
+  answered, or its design picked) the board logs a `ready` line (actor `auto`, "Ready to build:
+  reason") and the card's Build is enabled. It is not a go: wait for the Build press. An overview
+  spec whose child specs are all done goes to `done` by itself ("-> done (auto: all child specs
+  done)"). "Reqs 1-n done" only fills the progress bar.
+- `approved`: only on cards from before Build was one button; Build queues them like any other.
+- Reverted: the user can take a `queued`, `active` or `done` spec back to `discussing`
   (`spill revert`). It shows as a `status` line ending "(reverted)" in `spill_inbox`; stop work on it.
-- Changed after approval: when you change the Purpose, Requirements, Out of scope or Acceptance
-  checks of an `approved`, `queued`, `active` or `done` spec, however the change was asked for
+- Changed after Build: when you change the Purpose, Requirements, Out of scope or Acceptance
+  checks of a `queued`, `active` or `done` spec (or an old `approved` one), however the change was asked for
   (chat, board, update request), set it to `draft` in the same step and comment what changed. The
-  update bumps its version and the card shows the diff since the approved version. The user must
-  approve it and press Build again before you build the change. A typo fix needs no new approval.
+  update bumps its version and the card shows the diff since the version last built. The user must
+  press Build again before you build the change. A typo fix needs no new Build.
 - Update requested: on a `done` spec the user asks for an update instead of reverting. It shows as
   an `update_request` line in `spill_inbox`, and the card shows "Update requested" until you act:
-  set the spec `active` when the update fits the spec as written (allowed without a new approval
+  set the spec `active` when the update fits the spec as written (allowed without a new Build
   while the request is open), ask a question that blocks it when you need input, or update the
-  spec text and set it to `draft` so it waits for approval again. Only an update too big for the
+  spec text and set it to `draft` so it waits for the user's Build again. Only an update too big for the
   same spec becomes a new or replacement spec. Comment which path you took.
 - Branch or replace (too big for the same spec): branch a new spec with `spill_draft_spec`
   `follows: S-n` when the done spec stays; it is drawn next to it with a "Follows" link. When the
@@ -91,7 +94,7 @@ Cards link to each other: a question `blocks` a spec, a decision `answers` a que
 - A question that stops work on a spec must `block` it, even when the spec is `active`. An
   unlinked question floats loose on the canvas and the spec keeps showing "Claude building".
 - `depends_on` makes a spec a **child** of the target: it is drawn under that parent, and the
-  parent auto-approves once every child spec is done. Use it only for specs that are parts of a
+  parent goes to done by itself once every child spec is done. Use it only for specs that are parts of a
   bigger spec, never for order or prerequisites (a spike that must come first is not a child of
   the spec it unblocks). Keep those in the same section and state the order in the body and in
   `spill_focus`.
@@ -143,13 +146,14 @@ The `spill` MCP server exposes these tools (all take the project from the workin
    Out of scope, Acceptance checks. Link open questions that block it.
 4. **Wait for Build, then build.** Do not start code for a spec until the user presses Build and
    it is `queued`. Build means build: start it without being asked, one active spec at a time,
-   in the order queued. An approval alone is not a go.
+   in the order queued. A `ready` line is not a go.
    Designs are drawn in Spill and owned by the spec (D-31): once spec designs exist (S-42), draw them
    with Spill's design tools instead of Paper or OpenDraw, and the review happens in the Designs
    section of the spec's Overview. Most specs have one design: leave out the variant. Use variants
    (A, B, C) only to offer several directions; the user compares them side by side on the board.
    In the design viewer the user only comments (S-46): pins on a spot (Shift+click) and comment
-   threads. These reach your inbox (`design_pin`, `design_comment`); `spill_design_feedback` gives
+   threads. They form a review session: nothing reaches you until the user presses Send review,
+   then one `design_review` inbox line lists every note sent; `spill_design_feedback` gives
    every open pin's position and note, open comments, and a count of resolved ones. Work through
    the open notes: change the design for each one, then reply with what changed and resolve it in
    the same `spill_design_reply` call (`resolve: true`, for pins and comments alike). Resolving
@@ -159,18 +163,18 @@ The `spill` MCP server exposes these tools (all take the project from the workin
    `spill_ask` with `design: true`, blocking that one spec. Do not list options; the app builds
    them from the designs: one per variant ("Variant A: ...", "Variant B: ...") or "Approve this
    design", then "Needs changes". Answering with a variant (or "Approve this design") records it as
-   the chosen one and approves the spec if nothing else is open. "Needs changes" leaves it waiting:
+   the chosen one and enables the spec's Build if nothing else is open. "Needs changes" leaves it waiting:
    rework the design from the notes and the answer, then reopen the same question (reopening and
    `spill_update` rebuild its options from the designs; never write options into its body).
    **A design question answered in the user's own words** (a redirect): if it picks a variant or
    approves, record it with `spill_record`, passing the question, and tell the user the spec's
-   Approve button is now enabled. A recorded answer marks no variant chosen and approves nothing;
-   only the user's Approve does. If it asks for changes, rework and reopen. Never reopen an answered
+   Build button is now enabled. A recorded answer marks no variant chosen and builds nothing;
+   only the user's Build does. If it asks for changes, rework and reopen. Never reopen an answered
    design question just to get a button pick.
-   Approval keeps a read-only copy of the spec's designs (S-47, D-35): later edits never change
-   what was approved, and comparing with that version lists the design changes since.
-   A spec with open questions cannot be approved. Read a card's current status right before you
-   edit or move it: the user may have just approved it in the app.
+   The Build press keeps a read-only copy of the spec's designs (S-47, D-35): later edits never
+   change what was built from, and comparing with that version lists the design changes since.
+   A spec with open questions cannot be built. Read a card's current status right before you
+   edit or move it: the user may have just pressed Build in the app.
 5. **Work visibly.** `spill_set_status S-n active` before writing code, `done` after verifying.
    Right after setting it active, before writing code, record the build as small steps with
    `spill_progress` (S-48): one edit, one test run, one check each, about 1% of the build each, so
@@ -189,6 +193,20 @@ The `spill` MCP server exposes these tools (all take the project from the workin
    with `spill_reply`. Messages come in threads: each inbox line says "new thread" or "in thread of
    <time>"; a reply goes to the latest thread waiting on you unless you pass that time as `thread`.
    The button shows the message as received, then working once you have read it, until you reply or change the board.
+   **The project brief** (S-55) is the first message of every project, written in a large
+   centered modal that Spill shows on a blank board and that the project menu's "Project brief"
+   reopens for editing. If `spill_board` says "Blank board", ask the user to write the brief in
+   Spill and draft nothing until it arrives. It reaches `spill_inbox` with action `brief`:
+   - `Project brief: .spill/BRIEF.md [attached: ...]` is the first brief. Read it and every
+     attached file (docs, images, videos; say which you could not read), then build the board:
+     sections, then draft specs, then questions for what the brief leaves open, blocking the specs
+     they concern. Set `spill_focus` and reply with `spill_reply` summarizing what you drafted.
+   - `Project brief changed: .spill/BRIEF.md` comes with the diff and the files added or removed.
+     It is a change wider than one spec: stop any active build it touches, update the specs it
+     changes (approved or later ones go back to draft with a comment), draft what is new, and
+     propose deleting or replacing what it removes. Reply listing every card touched.
+   - The brief is the source of truth for the project's intent; when a later request conflicts
+     with it, ask on the board. Previous briefs are kept in `.spill/briefs/`.
 7. **Keep the spotlight current.** Whenever the conversation moves to a card, call `spill_focus`
    with what is being discussed and what comes next, so the user sees it in the app.
    Fading rules (S-40): finished cards (done, answered, rejected, replaced, dropped, and decisions)
@@ -200,9 +218,9 @@ The `spill` MCP server exposes these tools (all take the project from the workin
    replacement and `spill_rejections resolve` it with a note saying why.
    A rejected draft whose reason says what the user wants usually means "redraft": rewrite the
    same spec from the reason and move it back to `discussing`; do not open a new spec.
-   A rejection whose reason says the user meant to approve ("Approved", "approve is broken") is
-   the Approve button failing, not a rejection: read `spill_logs`, move the spec back to
-   `discussing` with a comment saying what blocked Approve, and tell the user.
+   A rejection whose reason says the user meant to build ("Approved", "Build", "build is broken") is
+   the Build button failing, not a rejection: read `spill_logs`, move the spec back to
+   `discussing` with a comment saying what blocked Build, and tell the user.
 9. **Stay in sync.** The user acts in the app while you work: call `spill_inbox` between steps and
    before asking anything.
    **Something did not work?** When the user reports a button or flow that failed, read
@@ -246,10 +264,10 @@ its `spill` entry) and restart Claude Code. `spill_board` should then return the
 ## 6. User commands
 
 Until the canvas app exists, the user changes the board with the `spill` command. These are the
-only way to set `approved`, `queued` or `rejected`, and each one shows up in Claude's next `spill_inbox`:
+only way to set `queued` or `rejected`, and each one shows up in Claude's next `spill_inbox`:
 
 ```
-spill board                     spill approve S-n [note]
+spill board                     spill approve S-n [note]   (same as build)
 spill build S-n                 spill revert S-n [reason]
 spill show ID                   spill reject S-n reason
 spill answer Q-n text|A|A,C     spill comment ID text
@@ -262,6 +280,6 @@ spill serve [port]
 `spill logs` prints the project's diagnostic log (S-54), kept under `~/.spill/logs/` so it is never
 committed: what failed and why, newest last.
 
-`spill app` opens the board in a Spill window, where specs can also be approved, built or rejected. With Spill already open it adds a window to the running app; File > Open Recent and Open Project... open other boards, and the Window menu lists the open ones.
+`spill app` opens the board in a Spill window, where specs can also be built or rejected. With Spill already open it adds a window to the running app; File > Open Recent and Open Project... open other boards, and the Window menu lists the open ones.
 
 Every change, from either side, is appended to `.spill/events.jsonl`.

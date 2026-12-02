@@ -880,7 +880,6 @@ button.fix:disabled { border-color: var(--border); color: var(--faint); cursor: 
 .strip .chip.q, .strip .chip.pend { color: var(--amber-text); }
 .strip .chip.held { color: var(--amber-text); padding: 0 6px; border-radius: 6px; background: var(--amber-bg); }
 .strip .chip.built { color: var(--green-text); }
-.strip .chip.dec { color: var(--teal-text); }
 .strip.collapsed:has(.chip.held) { border-color: var(--amber); }
 .strip.collapsed:has(.chip.quiet) { border-style: dashed; border-color: var(--faint); }
 .strip .fold { display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; flex-shrink: 0; align-self: flex-start; }
@@ -1181,3 +1180,89 @@ button.fix:disabled { border-color: var(--border); color: var(--faint); cursor: 
 .dzv-lock { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border-radius: 999px; background: var(--inset); font-size: 12px; font-weight: 500; line-height: 20px; color: var(--text-2); }
 .dz-changes .dh { padding: 10px 0 4px; font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
 .dz-changes .fold { padding: 4px 10px; border-radius: 6px; background: var(--inset); font-size: 12px; line-height: 16px; color: var(--muted); }
+
+/* Project brief (S-55): a tall modal centered over the canvas. */
+.brief-scrim { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 64px 24px 24px; background: rgba(var(--shadow-rgb), 0.18); }
+.brief-scrim.blank { z-index: 15; background: none; }
+/* S-55 req 11 (Emil Kowalski's rules): in from scale 0.95 and opacity 0 on a strong ease-out, out faster. */
+.brief-scrim.enter { animation: brief-scrim-in 250ms cubic-bezier(0.23, 1, 0.32, 1); }
+.brief-scrim.enter .brief-modal { animation: brief-in 250ms cubic-bezier(0.23, 1, 0.32, 1); }
+.brief-scrim.leave { animation: brief-scrim-out 200ms cubic-bezier(0.23, 1, 0.32, 1) forwards; }
+.brief-scrim.leave .brief-modal { animation: brief-out 200ms cubic-bezier(0.23, 1, 0.32, 1) forwards; }
+@keyframes brief-in { from { opacity: 0; transform: scale(0.95); } }
+@keyframes brief-out { to { opacity: 0; transform: scale(0.95); } }
+@keyframes brief-scrim-in { from { background-color: transparent; } }
+@keyframes brief-scrim-out { to { background-color: transparent; } }
+@media (prefers-reduced-motion: reduce) {
+  @keyframes brief-in { from { opacity: 0; } }
+  @keyframes brief-out { to { opacity: 0; } }
+}
+.brief-modal { width: 720px; max-width: 100%; height: min(760px, 100%); display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 24px 64px rgba(var(--shadow-rgb), 0.14); overflow: hidden; transform-origin: center; }
+.brief-modal.drop { border-color: var(--indigo); box-shadow: 0 0 0 3px rgba(var(--indigo-rgb), 0.15), 0 24px 64px rgba(var(--shadow-rgb), 0.14); }
+/* S-55 v4: the app's modal sizes (as in Settings): a short header row, 15px title, close 8px from the top right. */
+.brief-head { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 20px; }
+.brief-head .t { flex: 1; font-size: 15px; line-height: 20px; font-weight: 600; color: var(--text); }
+.brief-close { flex: none; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1); }
+.brief-modal .sp { flex: 1; }
+/* One box: a line under the header, then the text, then the bottom row. */
+.brief-body { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--border); }
+.brief-input { flex: 1; overflow-y: auto; padding: 16px 20px; outline: 0; color: var(--text-2); font-size: 14px; line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; caret-color: var(--text); position: relative; z-index: 1; }
+.brief-body { position: relative; }
+/* Below the editable box, so WebKit paints the caret over the placeholder's first letter. */
+.brief-ph { display: none; z-index: 0; position: absolute; left: 20px; right: 20px; top: 16px; color: var(--faint); font-size: 14px; line-height: 22px; pointer-events: none; }
+.brief-input.empty + .brief-ph { display: block; }
+.brief-input .bl { min-height: 22px; }
+.brief-input b { color: var(--text); font-weight: 600; }
+.brief-input i { font-style: italic; }
+.brief-input u { text-decoration: underline; text-underline-offset: 2px; }
+.brief-input .mk { display: none; color: var(--faint); font-weight: 400; font-style: normal; text-decoration: none; }
+.brief-input .bl.cur .mk { display: inline; }
+.brief-input .bl.ul, .brief-input .bl.ol { padding-left: 16px; }
+.brief-input .bl.ul:not(.cur)::before { content: ""; display: inline-block; width: 4px; height: 4px; margin: 0 8px 3px -12px; border-radius: 2px; background: var(--muted); }
+.brief-input .bl.ol .num { margin-left: -16px; display: inline-block; min-width: 16px; }
+.brief-input .bl.cur.ul .lm { display: inline-block; margin-left: -16px; min-width: 16px; }
+.brief-err { padding: 0 20px 8px; font-size: 12px; color: var(--red-text); }
+.brief-foot { display: flex; align-items: center; gap: 8px; padding: 16px 20px; }
+.brief-foot .btn { flex: none; }
+.brief-attach { width: 32px; padding: 0; display: flex; align-items: center; justify-content: center; }
+.brief-send { padding: 0 12px; }
+/* S-55 req 4: file previews in the plus row. */
+.brief-foot .bf { position: relative; flex: none; width: 44px; height: 32px; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px; background: var(--inset); display: flex; align-items: center; justify-content: center; }
+.brief-foot .bf img, .brief-foot .bf video { width: 100%; height: 100%; object-fit: cover; border-radius: 7px; display: block; }
+.brief-foot .bf .play { position: absolute; width: 16px; height: 16px; border-radius: 8px; background: rgba(255, 255, 255, 0.9); color: #18181b; display: flex; align-items: center; justify-content: center; padding-left: 1px; box-sizing: border-box; }
+.brief-foot .bf .doc { width: 100%; height: 100%; border-radius: 7px; background: var(--card); display: flex; flex-direction: column; gap: 3px; padding: 5px 6px; box-sizing: border-box; position: relative; }
+.brief-foot .bf .doc i { display: block; height: 2px; border-radius: 1px; background: var(--line); }
+.brief-foot .bf .doc i:nth-child(2) { width: 75%; }
+.brief-foot .bf .doc b { position: absolute; right: 4px; bottom: 2px; font-size: 8px; line-height: 10px; font-weight: 600; color: var(--muted); }
+.brief-foot .bf .x { position: absolute; top: -6px; right: -6px; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 8px; background: var(--text); color: var(--on-ink); display: flex; align-items: center; justify-content: center; cursor: pointer; transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1); }
+.brief-foot .bf.up { color: var(--muted); }
+/* Presses scale to 0.97; hover only where there is a pointer that hovers. */
+.brief-modal .btn, .brief-foot .bf .x { transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1), background 0.12s, border-color 0.12s, color 0.12s, box-shadow 0.12s; }
+.brief-modal .btn:active:not(:disabled), .brief-close:active, .brief-foot .bf .x:active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) {
+  .brief-close:hover { background: var(--inset); color: var(--text); }
+}
+@media not ((hover: hover) and (pointer: fine)) {
+  .brief-modal .btn:hover:not(:disabled) { background: var(--card); border-color: var(--border); box-shadow: none; }
+  .brief-modal .btn.primary:hover:not(:disabled) { background: var(--text); border-color: var(--text); color: var(--on-ink); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .brief-modal .btn:active:not(:disabled), .brief-close:active, .brief-foot .bf .x:active { transform: none; }
+}
+.empty.reading { gap: 8px; }
+@keyframes fadein { from { opacity: 0; } }
+/* S-45 req 14: in the app the design window's bar is its title bar; the traffic lights sit at its left. */
+.design-win.in-app .dzv-bar { padding-left: 84px; -webkit-user-select: none; user-select: none; }
+
+/* S-46 v5: notes waiting in the review session */
+.dzv-pin.unsent { background: #fff; color: var(--amber-text); border: 2px dashed var(--amber); }
+.dzv-pin.unsent:hover, .dzv-pin.unsent.on { background: var(--amber-bg); }
+.dzr-meta.unsent { display: flex; align-items: center; gap: 8px; }
+.dzr-meta.unsent .ns { color: var(--amber-text); }
+.dzr-meta .lnk { padding: 0; border: 0; background: none; font: inherit; color: var(--text-2); cursor: pointer; }
+.dzr-meta .lnk:hover { color: var(--text); text-decoration: underline; }
+.dzr-text .reason textarea { width: 100%; min-height: 36px; max-height: 160px; resize: none; border-radius: 8px; border: 1px solid var(--border); padding: 8px 12px; font: inherit; font-size: 13px; line-height: 18px; color: var(--text); background: var(--card); outline: none; box-sizing: border-box; }
+.dzr-text .reason textarea:focus { border-color: var(--indigo); box-shadow: 0 0 0 3px rgba(var(--indigo-rgb), 0.15); }
+.dzr-send { display: flex; align-items: center; gap: 8px; }
+.dzr-send .hint { font-size: 12px; color: var(--muted); }
+.dzv-back.on { background: var(--canvas); color: var(--text); }

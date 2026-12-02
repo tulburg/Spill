@@ -1,0 +1,108 @@
+{
+  "next": 7,
+  "nextNote": 1,
+  "pins": [
+    {
+      "n": 1,
+      "artboard": "ab-1",
+      "x": 851,
+      "y": 166,
+      "text": "Open this wrapper. Just a top line separator below the header is enough",
+      "at": "2026-12-02T09:56:47.595Z",
+      "replies": [
+        {
+          "by": "claude",
+          "text": "Opened it: the inner box is gone, and one full-width line under the header separates it from the text, files and buttons, which now sit directly in the modal.",
+          "at": "2026-12-02T09:57:06.084Z"
+        }
+      ],
+      "resolved": "2026-12-02T09:57:06.084Z"
+    },
+    {
+      "n": 2,
+      "artboard": "ab-1",
+      "x": 380,
+      "y": 650,
+      "text": "the spacing of this cards is not right, vertical padding and horizontal padding does not match our component defaults",
+      "at": "2026-12-02T09:57:41.942Z",
+      "replies": [
+        {
+          "by": "claude",
+          "text": "Matched to the message box's attachment component (S-8): 40px tall, 10px side padding, 1px border, inset fill, 8px radius, 12px text, 8px gap between chips. Remove is now the small dark x badge on the top-right corner, as in the message box, instead of an inline x.",
+          "at": "2026-12-02T09:57:58.160Z"
+        }
+      ],
+      "resolved": "2026-12-02T09:57:58.160Z"
+    },
+    {
+      "n": 3,
+      "artboard": "ab-1",
+      "x": 961,
+      "y": 676,
+      "text": "this is not our component button, this is not using our tokens",
+      "at": "2026-12-02T09:57:55.806Z",
+      "replies": [
+        {
+          "by": "claude",
+          "text": "Send is now our .btn.primary: 32px tall, 8px radius, 12px side padding, 13px medium text, var(--text) fill and border with var(--on-ink) text, and the green hover from the app. The plus button is our .btn (32px square, 8px radius, var(--border), var(--card)), so both buttons share the tokens and line up on one 32px row with 24px side padding.",
+          "at": "2026-12-02T09:59:09.881Z"
+        }
+      ],
+      "resolved": "2026-12-02T09:59:09.881Z"
+    },
+    {
+      "n": 4,
+      "artboard": "ab-1",
+      "x": 456,
+      "y": 620,
+      "text": "use preview instead of filename (not mixed), all should be preview",
+      "at": "2026-12-02T10:15:31.723Z",
+      "replies": [
+        {
+          "by": "claude",
+          "text": "Every file is now a preview thumbnail with no name or size: the image shows the image, the PDF its first page, the video a frame with a play mark. Req 4 says so.",
+          "at": "2026-12-02T10:18:15.255Z"
+        }
+      ],
+      "resolved": "2026-12-02T10:18:15.255Z"
+    },
+    {
+      "n": 5,
+      "artboard": "ab-1",
+      "x": 997,
+      "y": 83,
+      "text": "this modal roundness seems off. Can you check its using our proper roundness token?",
+      "at": "2026-12-02T10:16:10.859Z",
+      "replies": [
+        {
+          "by": "claude",
+          "text": "It was 20px. Spill has no named radius token, but the window surfaces (sheet, Settings, design viewer, the built brief modal) all use 16px, so the modal is 16px now.",
+          "at": "2026-12-02T10:18:15.267Z"
+        }
+      ],
+      "resolved": "2026-12-02T10:18:15.267Z"
+    },
+    {
+      "n": 6,
+      "artboard": "ab-1",
+      "x": 709,
+      "y": 634,
+      "text": "We can also collapse these into a single row. The attachment thumbnails at the right of the plus button",
+      "at": "2026-12-02T10:16:49.758Z",
+      "replies": [
+        {
+          "by": "claude",
+          "text": "One row now: plus, then the thumbnails to its right, then Send on the far right. The separate file row is gone.",
+          "at": "2026-12-02T10:18:15.273Z"
+        }
+      ],
+      "resolved": "2026-12-02T10:18:15.273Z"
+    }
+  ],
+  "notes": [],
+  "reviews": {},
+  "chosen": {
+    "variant": "",
+    "at": "2026-12-02T10:35:29.206Z"
+  }
+}

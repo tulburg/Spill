@@ -14,10 +14,10 @@ const USAGE = `spill: the spec board, from the terminal
 
   spill board                     list every card
   spill show ID                   one card in full
-  spill approve S-n [note]        approve a spec
-  spill build S-n                 queue an approved spec for Claude to build
+  spill build S-n                 approve a spec and queue it for Claude to build
+  spill approve S-n [note]        same as build
   spill reject S-n reason         reject a spec
-  spill revert S-n [reason]       take an approved, queued, active or done spec back to discussing
+  spill revert S-n [reason]       take a queued, active or done spec back to discussing
   spill answer Q-n text           answer a question (records a D-n)
   spill comment ID text           comment on a card
   spill ask "title" [body]        add a question for Claude
@@ -111,7 +111,8 @@ function main(argv: string[]): void {
       break;
     case "approve":
       need(1, "S-n [note]");
-      console.log(`Approved ${summary(b.setStatus({ id: rest[0], status: "approved", note: text(1) || undefined }))}`);
+      // S-29 v2: an alias of build.
+      console.log(`Queued ${summary(b.build({ id: rest[0], note: text(1) || undefined }))}`);
       break;
     case "build":
       need(1, "S-n");

@@ -184,6 +184,8 @@ export interface Reply {
   by: "user" | "claude";
   text: string;
   at: string;
+  // S-46 req 15: the user's notes and replies wait in the review until Send review.
+  unsent?: boolean;
 }
 export interface Pin {
   n: number;
@@ -194,6 +196,7 @@ export interface Pin {
   at: string;
   replies: Reply[];
   resolved?: string;
+  unsent?: boolean;
 }
 export interface Note {
   id: string;
@@ -202,6 +205,7 @@ export interface Note {
   at: string;
   replies: Reply[];
   resolved?: string;
+  unsent?: boolean;
 }
 export interface Review {
   status: "accepted" | "rejected";
@@ -515,6 +519,11 @@ export class Designs {
   feedback(spec: string): Feedback & { keys: string[]; artboards: Artboard[]; pinKey: Record<number, string> } {
     this.checkSpec(spec);
     const fb = this.feedbackOf(spec);
+    // S-46 req 15: Claude never sees what the user has not sent yet.
+    if (this.actor === "claude") {
+      fb.pins = fb.pins.filter((p) => !p.unsent).map((p) => ({ ...p, replies: p.replies.filter((r) => !r.unsent) }));
+      fb.notes = fb.notes.filter((n) => !n.unsent).map((n) => ({ ...n, replies: n.replies.filter((r) => !r.unsent) }));
+    }
     const artboards = this.reviewed(spec);
     const keys = variantKeys(artboards);
     const pinKey: Record<number, string> = {};
@@ -541,11 +550,10 @@ export class Designs {
     const y = Math.round(Number(a.y));
     if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error("A pin needs x and y");
     const fb = this.feedbackOf(a.spec);
-    const pin: Pin = { n: fb.next++, artboard: board.id, x, y, text, at: new Date().toISOString(), replies: [] };
+    const pin: Pin = { n: fb.next++, artboard: board.id, x, y, text, at: new Date().toISOString(), replies: [], ...(this.actor === "user" ? { unsent: true } : {}) };
     fb.pins.push(pin);
     this.saveFeedback(a.spec, fb);
-    const key = keyOf(board, variantKeys(this.index(a.spec).artboards));
-    this.log(a.spec, `${key ? `variant ${key}, ` : ""}pin ${pin.n} on ${board.id} "${board.title}" at (${x}, ${y}): ${text}`, "design_pin");
+    if (!pin.unsent) this.log(a.spec, this.pinLine(a.spec, pin), "design_pin");
     return pin;
   }
 
@@ -555,11 +563,75 @@ export class Designs {
     if (!text) throw new Error("Comment text is required");
     const key = this.checkKey(a.spec, a.variant);
     const fb = this.feedbackOf(a.spec);
-    const n: Note = { id: `c-${fb.nextNote++}`, variant: key, text, at: new Date().toISOString(), replies: [] };
+    const n: Note = { id: `c-${fb.nextNote++}`, variant: key, text, at: new Date().toISOString(), replies: [], ...(this.actor === "user" ? { unsent: true } : {}) };
     fb.notes.push(n);
     this.saveFeedback(a.spec, fb);
-    this.log(a.spec, `${key ? `variant ${key}, ` : ""}comment ${n.id}: ${text}`, "design_comment");
+    if (!n.unsent) this.log(a.spec, `${key ? `variant ${key}, ` : ""}comment ${n.id}: ${text}`, "design_comment");
     return n;
+  }
+
+  private pinLine(spec: string, p: Pin): string {
+    const boards = this.index(spec).artboards;
+    const board = boards.find((b) => b.id === p.artboard);
+    const key = board ? keyOf(board, variantKeys(boards)) : "";
+    return `${key ? `variant ${key}, ` : ""}pin ${p.n} on ${p.artboard} "${board?.title ?? ""}" at (${p.x}, ${p.y}): ${p.text}`;
+  }
+
+  // S-46 req 15: change or drop a note (or a reply) the user has not sent yet.
+  editUnsent(a: { spec: string; pin?: number; comment?: string; reply?: number; text?: string; remove?: boolean }): void {
+    this.checkSpec(a.spec);
+    if (this.actor !== "user") throw new Error("Only the user edits their review");
+    const fb = this.feedbackOf(a.spec);
+    const item = a.pin !== undefined && a.pin !== null ? fb.pins.find((x) => x.n === Number(a.pin)) : fb.notes.find((x) => x.id === a.comment);
+    if (!item) throw new Error(`No such note on ${a.spec}`);
+    const text = (a.text ?? "").trim();
+    if (a.reply !== undefined && a.reply !== null) {
+      const r = item.replies[Number(a.reply)];
+      if (!r?.unsent) throw new Error("Only an unsent reply can be changed");
+      if (a.remove) item.replies.splice(Number(a.reply), 1);
+      else if (text) r.text = text;
+      else throw new Error("Reply text is required");
+    } else {
+      if (!item.unsent) throw new Error("Only an unsent note can be changed");
+      if (a.remove) {
+        if ("n" in item) fb.pins = fb.pins.filter((x) => x !== item);
+        else fb.notes = fb.notes.filter((x) => x !== item);
+      } else if (text) item.text = text;
+      else throw new Error("Note text is required");
+    }
+    this.saveFeedback(a.spec, fb);
+  }
+
+  // How many notes and replies wait in the user's review.
+  unsentCount(spec: string): number {
+    const fb = this.feedbackOf(spec);
+    return [...fb.pins, ...fb.notes].reduce((n, x) => n + (x.unsent ? 1 : 0) + x.replies.filter((r) => r.unsent).length, 0);
+  }
+
+  // S-46 req 15: send every unsent note and reply at once, as one inbox line.
+  sendReview(spec: string): number {
+    this.checkSpec(spec);
+    if (this.actor !== "user") throw new Error("Only the user sends a review");
+    const fb = this.feedbackOf(spec);
+    const lines: string[] = [];
+    for (const p of fb.pins) {
+      if (p.unsent) {
+        delete p.unsent;
+        lines.push(this.pinLine(spec, p));
+      }
+      for (const r of p.replies.filter((x) => x.unsent)) (delete r.unsent, lines.push(`reply on pin ${p.n}: ${r.text}`));
+    }
+    for (const n of fb.notes) {
+      if (n.unsent) {
+        delete n.unsent;
+        lines.push(`${n.variant ? `variant ${n.variant}, ` : ""}comment ${n.id}: ${n.text}`);
+      }
+      for (const r of n.replies.filter((x) => x.unsent)) (delete r.unsent, lines.push(`reply on comment ${n.id}: ${r.text}`));
+    }
+    if (!lines.length) throw new Error("Nothing to send: the review has no unsent notes");
+    this.saveFeedback(spec, fb);
+    this.log(spec, `review with ${lines.length} note${lines.length === 1 ? "" : "s"}:\n${lines.map((l) => `- ${l}`).join("\n")}`, "design_review");
+    return lines.length;
   }
 
   // A reply on a pin (by number) or a comment (c-n); resolve marks either one resolved, which
@@ -573,10 +645,12 @@ export class Designs {
     if (a.pin !== undefined && a.pin !== null) {
       const p = fb.pins.find((x) => x.n === Number(a.pin));
       if (!p) throw new Error(`No pin ${a.pin} on ${a.spec}`);
+      if (p.unsent && this.actor === "claude") throw new Error(`Pin ${p.n} is not sent yet`);
       if (!text && !a.resolve) throw new Error("Reply text is required");
-      if (text) p.replies.push({ by: this.actor, text, at });
+      if (text) p.replies.push({ by: this.actor, text, at, ...(this.actor === "user" ? { unsent: true } : {}) });
       if (a.resolve) p.resolved = at;
       this.saveFeedback(a.spec, fb);
+      if (this.actor === "user") return `Reply on pin ${p.n} added to the review`;
       const done = [text ? "replied to" : "", a.resolve ? "resolved" : ""].filter(Boolean).join(" and ");
       this.log(a.spec, `${done} pin ${p.n}${text ? `: ${text}` : ""}`);
       return `${done[0].toUpperCase()}${done.slice(1)} pin ${p.n}`;
@@ -584,10 +658,12 @@ export class Designs {
     if (a.comment) {
       const n = fb.notes.find((x) => x.id === a.comment);
       if (!n) throw new Error(`No comment ${a.comment} on ${a.spec}`);
+      if (n.unsent && this.actor === "claude") throw new Error(`Comment ${n.id} is not sent yet`);
       if (!text && !a.resolve) throw new Error("Reply text is required");
-      if (text) n.replies.push({ by: this.actor, text, at });
+      if (text) n.replies.push({ by: this.actor, text, at, ...(this.actor === "user" ? { unsent: true } : {}) });
       if (a.resolve) n.resolved = at;
       this.saveFeedback(a.spec, fb);
+      if (this.actor === "user") return `Reply on comment ${n.id} added to the review`;
       const done = [text ? "replied to" : "", a.resolve ? "resolved" : ""].filter(Boolean).join(" and ");
       this.log(a.spec, `${done} comment ${n.id}${text ? `: ${text}` : ""}`);
       return `${done[0].toUpperCase()}${done.slice(1)} comment ${n.id}`;
