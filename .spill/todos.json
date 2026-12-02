@@ -646,87 +646,87 @@
     "quiet": true
   },
   "S-56": {
-    "at": "2026-12-02T13:20:28.484Z",
+    "at": "2026-12-02T13:25:14.701Z",
     "items": [
       {
         "text": "Set S-56 active for the fix",
         "done": true
       },
       {
-        "text": "Check the claude CLI and its headless flags",
+        "text": "Confirm the scratch spec is still queued",
         "done": true
       },
       {
-        "text": "Create a scratch project folder",
+        "text": "Start the headless session with the user's login",
         "done": true
       },
       {
-        "text": "Add a small source file to build on",
-        "done": true
+        "text": "Wait for the session to finish",
+        "done": false
       },
       {
-        "text": "Create a fresh .spill board in it",
-        "done": true
+        "text": "Check the session signed in and ran tools",
+        "done": false
       },
       {
-        "text": "Draft a small spec with several requirements",
-        "done": true
+        "text": "List each turn's tool calls",
+        "done": false
       },
       {
-        "text": "Press Build on it as the user",
-        "done": true
+        "text": "Count progress reports sent alongside other tools",
+        "done": false
       },
       {
-        "text": "Write an MCP config pointing at the current Spill code",
-        "done": true
+        "text": "Count progress reports sent alone",
+        "done": false
       },
       {
-        "text": "Run a headless Claude session to build the spec",
-        "done": true
+        "text": "Check spill_batch use at start and finish",
+        "done": false
       },
       {
-        "text": "Read the stream-json transcript",
-        "done": true
+        "text": "Check the scratch spec is done",
+        "done": false
       },
       {
-        "text": "Count assistant messages that pair spill_progress with another tool",
-        "done": true
+        "text": "Check the scratch board has steps events",
+        "done": false
       },
       {
-        "text": "Count turns where spill_progress ran alone",
-        "done": true
+        "text": "Check the scratch tests pass",
+        "done": false
       },
       {
-        "text": "Check whether spill_batch was used for start or finish",
-        "done": true
+        "text": "Read the session's final reply",
+        "done": false
       },
       {
-        "text": "Check the board copy: spec done, steps, Activity events",
-        "done": true
+        "text": "Decide pass or fail",
+        "done": false
       },
       {
-        "text": "Decide pass or fail, and tighten the rule if it failed",
-        "done": true
+        "text": "Tighten the rule if it failed",
+        "done": false
       },
       {
         "text": "Rerun if the rule changed",
-        "done": true
+        "done": false
       },
       {
-        "text": "Record check results on S-56",
-        "done": true
+        "text": "Record the checks on S-56",
+        "done": false
       },
       {
-        "text": "Comment the findings on S-56",
-        "done": true
+        "text": "Comment the findings",
+        "done": false
       },
       {
-        "text": "Clean up the scratch session processes",
-        "done": true
+        "text": "Clean up scratch processes",
+        "done": false
       },
       {
         "text": "Set S-56 done",
-        "done": true
+        "done": false
       }
     ],
     "quiet": true
