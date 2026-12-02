@@ -404,7 +404,8 @@ export class Store {
     if (after.some((e) => e.actor === "claude" && e.action === "reply" && (e.thread ?? thread) === thread)) return null;
     const cursor = this.state().inboxCursor;
     if (cursor <= i) return "received";
-    return all.slice(cursor).some((e) => e.actor === "claude" && e.action !== "focus" && !(e.action === "reply" && (e.thread ?? thread) !== thread)) ? null : "working";
+    // S-56: progress steps are not a board change for this.
+    return all.slice(cursor).some((e) => e.actor === "claude" && e.action !== "focus" && !e.action.startsWith("steps_") && !(e.action === "reply" && (e.thread ?? thread) !== thread)) ? null : "working";
   }
 
   // User and auto-approval events since the last call, then advance the cursor.

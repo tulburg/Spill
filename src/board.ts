@@ -660,7 +660,9 @@ export class Board {
   // S-13 / D-4: Claude records the result of running a spec's acceptance checks.
   // S-48: Claude's progress steps for the active build. The full list (steps, or items under the
   // old spill_todos name) replaces the steps; done: [n] marks steps finished by number (1-based)
-  // without resending them. Not logged: it shows only as the card's progress bar (req 6).
+  // without resending them. S-56 req 7: logged for the Activity tab ("steps_planned",
+  // "steps_updated", "steps_done"; detail "d of N", then one "n. text" line per finished step).
+  // Claude's own events, so they stay out of spill_inbox.
   progress(args: { id: string; steps?: { text: string; done?: boolean }[]; items?: { text: string; done?: boolean }[]; done?: number[] }): TodoList {
     const card = this.store.get(args.id);
     if (card.kind !== "spec") throw new Error(`${card.id} is not a spec`);
@@ -678,9 +680,23 @@ export class Board {
     }
     for (const n of args.done ?? []) {
       if (!Number.isInteger(n) || n < 1 || n > items.length) throw new Error(`No step ${n}; steps are numbered 1 to ${items.length}`);
-      items[n - 1].done = true;
     }
     if (given === undefined && !args.done?.length) throw new Error("Pass done: [step numbers] to report finished steps, or steps to replace the list");
+    const count = () => `${items.filter((x) => x.done).length} of ${items.length}`;
+    // A resent list can check off steps too: those done now that were not done under the same text.
+    const finished = new Set<number>();
+    if (given !== undefined) {
+      if (prev?.items.length) items.forEach((x, i) => x.done && !(prev.items[i]?.done && prev.items[i].text === x.text) && finished.add(i + 1));
+      this.store.log({ actor: this.actor, action: prev?.items.length ? "steps_updated" : "steps_planned", card: card.id, detail: count() });
+    }
+    for (const n of args.done ?? []) {
+      if (!items[n - 1].done) finished.add(n);
+      items[n - 1].done = true;
+    }
+    if (finished.size) {
+      const lines = [...finished].sort((a, b) => a - b).map((n) => `${n}. ${items[n - 1].text}`);
+      this.store.log({ actor: this.actor, action: "steps_done", card: card.id, detail: [count(), ...lines].join("\n") });
+    }
     const list: TodoList = { at: new Date().toISOString(), items };
     this.store.saveTodos(card.id, list);
     return list;

@@ -175,6 +175,11 @@ function latestAction(c: Card): string | null {
   const e = [...data.events].reverse().find((e) => e.card === c.id && e.actor === "claude" && e.action !== "status" && e.action !== "focus");
   if (!e) return null;
   const verb: Record<string, string> = { comment: "Commented", update: "Updated", link: "Linked", draft_spec: "Drafted", record: "Recorded" };
+  // S-56: progress steps read as what was planned or finished, not as their raw detail.
+  if (e.action.startsWith("steps_")) {
+    const s = stepsOf(e);
+    return e.action === "steps_done" ? `Finished: ${s.steps.at(-1)?.text ?? ""}` : e.action === "steps_planned" ? `Planned ${s.total} steps` : `Updated the steps (${s.total} in all)`;
+  }
   return `${verb[e.action] ?? e.action}: ${e.detail ?? ""}`;
 }
 
@@ -2560,6 +2565,20 @@ function sheetLinks(c: Card): HTMLElement {
   );
 }
 
+// S-56: a progress event's detail is "d of N", then one "n. text" line per step it finished.
+function stepsOf(e: SpillEvent): { done: number; total: number; steps: { n: number; text: string }[] } {
+  const [head = "", ...rest] = (e.detail ?? "").split("\n");
+  const m = /^(\d+) of (\d+)/.exec(head);
+  const steps = rest.map((l) => /^(\d+)\.\s*(.*)$/.exec(l)).filter((x): x is RegExpExecArray => !!x).map((x) => ({ n: Number(x[1]), text: x[2] }));
+  return { done: m ? Number(m[1]) : 0, total: m ? Number(m[2]) : 0, steps };
+}
+const CHECK = `<svg width="8" height="8" viewBox="0 0 8 8"><path d="M1.5 4.2 3.2 5.8 6.5 2.3" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+function stepRow(n: number, text: string, done: boolean): HTMLElement {
+  const box = h("span", { class: `ck${done ? " on" : ""}` });
+  if (done) box.innerHTML = CHECK;
+  return h("div", { class: "step" }, box, h("span", { class: "sn" }, String(n)), h("span", { class: "tx" }, text));
+}
+
 // Activity reads like a log: oldest at the top, newest at the bottom, where the sheet stays scrolled.
 // Entries that arrive while it is open slide in, and a spec being built ends in a live row.
 const seenEvents = new Map<string, Set<string>>();
@@ -2589,7 +2608,9 @@ function sheetActivity(c: Card): HTMLElement {
     "div",
     { class: "activity" },
     evs.map((e) =>
-      h(
+      e.action.startsWith("steps_")
+        ? stepsEvent(e, seen && !seen.has(key(e)))
+        : h(
         "div",
         { class: `ev ${e.actor}${seen && !seen.has(key(e)) ? " fresh" : ""}` },
         h("span", { class: `who ${e.actor}` }, e.actor === "user" ? "You" : e.actor === "auto" ? "Auto" : "Claude"),
@@ -2601,9 +2622,35 @@ function sheetActivity(c: Card): HTMLElement {
         ? h("div", { class: "ev live quiet" }, h("span", { class: "who claude" }, "Claude"), h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, quietLabel(quietFor(c))), h("span", { class: "a" }, "its session may have stopped"))))
         : held.length
         ? h("div", { class: "ev live held" }, h("span", { class: "who claude" }, "Claude"), h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, waitingLabel(held)), h("span", { class: "a" }, "your answer lets the build go on"))))
-        : h("div", { class: "ev live" }, h("span", { class: "who claude" }, "Claude"), h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, "building"), h("span", { class: "dots" }, h("i", { style: phase(1200) }), h("i", { style: phase(1200) }), h("i", { style: phase(1200) })))))
+        : h("div", { class: "ev live" }, h("span", { class: "who claude" }, "Claude"), h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, "building"), nextStep(c) ? h("span", { class: "a" }, nextStep(c)) : h("span", { class: "dots" }, h("i", { style: phase(1200) }), h("i", { style: phase(1200) }), h("i", { style: phase(1200) })))))
       : null,
   );
+}
+
+// S-56 (variant A): each progress report is its own entry. Planned and updated show the count;
+// finished lists the steps it checked off, with the running total on the right.
+function stepsEvent(e: SpillEvent, fresh: boolean | undefined): HTMLElement {
+  const s = stepsOf(e);
+  const title = e.action === "steps_planned" ? `planned ${s.total} steps` : e.action === "steps_updated" ? `updated the steps (${s.total} in all)` : s.steps.length === 1 ? `finished step ${s.steps[0].n}` : `finished ${s.steps.length} steps`;
+  const done = e.action === "steps_done";
+  return h(
+    "div",
+    { class: `ev ${e.actor}${fresh ? " fresh" : ""}` },
+    h("span", { class: `who ${e.actor}` }, e.actor === "user" ? "You" : e.actor === "auto" ? "Auto" : "Claude"),
+    h(
+      "div",
+      { class: "body grow" },
+      h("div", { class: "line" }, h("b", {}, title), h("span", { class: "a" }, ago(e.at)), done ? h("span", { class: "tot" }, `${s.done} of ${s.total}`) : null),
+      done ? h("div", { class: "d steps" }, s.steps.map((x) => stepRow(x.n, x.text, true))) : h("div", { class: "d muted" }, `${s.done} of ${s.total} done`),
+    ),
+  );
+}
+
+// The step the live row names: the first one not done in the current list.
+function nextStep(c: Card): string | null {
+  const items = data.todos?.[c.id]?.items ?? [];
+  const i = items.findIndex((x) => !x.done);
+  return i < 0 ? null : `step ${i + 1}, ${items[i].text}`;
 }
 
 // S-35 / D-20: the files Claude touched building the spec, named "Code" beside the card's own File tab.

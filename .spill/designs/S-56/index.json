@@ -1,0 +1,23 @@
+{
+  "next": 150,
+  "artboards": [
+    {
+      "id": "ab-1",
+      "title": "Activity: each report is an entry with checked steps",
+      "variant": "A",
+      "width": "548px",
+      "height": "440px",
+      "created": "2026-12-02T13:10:49.405Z",
+      "status": "waiting"
+    },
+    {
+      "id": "ab-2",
+      "title": "Activity: one live checklist above the building row",
+      "variant": "B",
+      "width": "548px",
+      "height": "500px",
+      "created": "2026-12-02T13:10:49.416Z",
+      "status": "waiting"
+    }
+  ]
+}

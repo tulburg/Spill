@@ -640,6 +640,16 @@ body.sheet-open #canvas { scroll-padding-right: 572px; }
 .ev .line b { font-weight: 500; color: var(--text); }
 .ev .line .a { color: var(--faint); }
 .ev .d { color: var(--text-2); overflow-wrap: anywhere; }
+/* S-56: progress steps in Activity, checked off as Claude reports them. */
+.ev .body.grow { flex: 1; }
+.ev .line .tot { margin-left: auto; color: var(--muted); flex-shrink: 0; }
+.ev .d.muted { color: var(--muted); }
+.ev .d.steps { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.step { display: flex; align-items: center; gap: 8px; }
+.step .ck { flex-shrink: 0; width: 14px; height: 14px; border-radius: 7px; box-sizing: border-box; border: 1.5px solid var(--border); display: flex; align-items: center; justify-content: center; }
+.step .ck.on { border: none; background: var(--green); color: #ffffff; }
+.step .sn { flex-shrink: 0; width: 18px; color: var(--faint); font-family: "Geist Mono", monospace; font-size: 12px; }
+.step .tx { min-width: 0; }
 .file { margin: 0; font-family: "Geist Mono", monospace; font-size: 12px; line-height: 19px; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .empty-tab { font-size: 13px; color: var(--muted); }
 .sheet-foot { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--card); }

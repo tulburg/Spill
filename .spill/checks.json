@@ -1049,5 +1049,50 @@
         "detail": "82 pass."
       }
     ]
+  },
+  "S-56": {
+    "at": "2026-12-02T13:20:28.473Z",
+    "running": false,
+    "results": [
+      {
+        "name": "Start a build with one spill_batch",
+        "pass": true,
+        "detail": "Board copy: get, active, 40 steps, focus in one call; card active, 0 of 40, spotlight set, Activity shows planned 40 steps"
+      },
+      {
+        "name": "Three finished steps in one report",
+        "pass": true,
+        "detail": "One Activity entry with steps 1-3 checked, 3 of 40 on the right; light and dark checked"
+      },
+      {
+        "name": "Finish a build with one spill_batch",
+        "pass": true,
+        "detail": "checks, files, comment, done, focus clear in one call; card done with its checks and files"
+      },
+      {
+        "name": "Misspelled tool runs nothing",
+        "pass": true,
+        "detail": "Nothing ran; names 2. spill_comennt"
+      },
+      {
+        "name": "Third call fails",
+        "pass": true,
+        "detail": "Replies 1-2, the error, Not run: 4; failure in the diagnostic log with 'in spill_batch, call 3'"
+      },
+      {
+        "name": "Inbox has no progress entries",
+        "pass": true
+      },
+      {
+        "name": "Fresh session reports progress alongside edits",
+        "pass": false,
+        "detail": "Not run yet (D-49): the next build in a new Claude session records this result."
+      },
+      {
+        "name": "Unit tests pass",
+        "pass": true,
+        "detail": "86 pass"
+      }
+    ]
   }
 }

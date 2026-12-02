@@ -447,7 +447,7 @@ describe("mcp", () => {
   const call = (name: string, args: object = {}) =>
     handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any;
 
-  test("initialize and list the 30 tools", () => {
+  test("initialize and list the 31 tools", () => {
     const init = handle(store, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }) as any;
     expect(init.result.serverInfo.name).toBe("spill");
     const list = handle(store, { jsonrpc: "2.0", id: 2, method: "tools/list" }) as any;
@@ -455,11 +455,11 @@ describe("mcp", () => {
       "spill_board", "spill_get", "spill_ask", "spill_draft_spec", "spill_update",
       "spill_set_status", "spill_comment", "spill_link", "spill_unlink", "spill_record", "spill_files", "spill_propose_replace", "spill_propose_delete", "spill_rejections", "spill_focus", "spill_checks", "spill_progress", "spill_reply", "spill_inbox",
       "spill_design_list", "spill_design_create_artboard", "spill_design_write_html", "spill_design_read", "spill_design_update_styles", "spill_design_duplicate", "spill_design_delete", "spill_design_screenshot", "spill_design_feedback", "spill_design_reply",
-      "spill_logs",
+      "spill_batch", "spill_logs",
     ]);
   });
 
-  test("progress steps: only while active, done by number, not logged, cleared on each new build (S-48)", () => {
+  test("progress steps: only while active, done by number, cleared on each new build (S-48)", () => {
     const c = claude.draftSpec({ title: "a", body: "## Requirements\n1. one\n2. two" });
     const text = (r: any) => r.result.content[0].text as string;
     expect(call("spill_progress", { id: c.id, steps: [{ text: "x" }] }).result.isError).toBe(true);
@@ -470,7 +470,8 @@ describe("mcp", () => {
     const steps = Array.from({ length: 40 }, (_, i) => ({ text: `Step ${i + 1}`, done: i < 10 }));
     expect(text(call("spill_progress", { id: c.id, steps }))).toBe(`${c.id}: 10 of 40 steps (25%). Next: step 11, Step 11. Report it with done: [11] as soon as it is finished.`);
     expect(text(call("spill_progress", { id: c.id, done: [11] }))).toStartWith(`${c.id}: 11 of 40 steps (28%). Next: step 12`);
-    expect(store.events().length).toBe(before);
+    // S-56: logged for Activity: the planned list, then the step finished.
+    expect(store.events().slice(before).map((e) => [e.action, e.detail])).toEqual([["steps_planned", "10 of 40"], ["steps_done", "11 of 40\n11. Step 11"]]);
     expect(store.todos()[c.id].items.filter((x) => x.done).length).toBe(11);
     expect(call("spill_progress", { id: c.id, done: [41] }).result.isError).toBe(true);
     expect(call("spill_progress", { id: c.id, steps: [{ text: "" }] }).result.isError).toBe(true);
@@ -503,6 +504,90 @@ describe("mcp", () => {
     claude.draftSpec({ title: "b" });
     expect(call("spill_comment", { id: "S-2", text: "x" }).result.content[0].text).not.toContain("reported no step");
     expect((handle(store, { jsonrpc: "2.0", id: 2, method: "tools/list" }) as any).result.tools.some((t: any) => t.name === "spill_todos")).toBe(false);
+  });
+
+  test("spill_batch runs every call in order, as one by one would (S-56)", () => {
+    const text = (r: any) => r.result.content[0].text as string;
+    const a = claude.draftSpec({ title: "a", body: "## Requirements\n1. one" });
+    const b = claude.draftSpec({ title: "b", body: "## Requirements\n1. one" });
+    user.build({ id: a.id });
+    user.build({ id: b.id });
+    const steps = Array.from({ length: 30 }, (_, i) => ({ text: `s${i + 1}` }));
+    // One by one on b, as a batch on a: the same board state either way.
+    call("spill_set_status", { id: b.id, status: "active" });
+    call("spill_progress", { id: b.id, steps });
+    const solo = text(call("spill_focus", { discussing: [b.id] }));
+    claude.setStatus({ id: b.id, status: "discussing" });
+    const r = call("spill_batch", { calls: [{ tool: "spill_get", args: { id: a.id } }, { tool: "spill_set_status", args: { id: a.id, status: "active" } }, { tool: "spill_progress", args: { id: a.id, steps } }, { tool: "spill_focus", args: { discussing: [a.id] } }] });
+    expect(r.result.isError).toBeUndefined();
+    const out = text(r).split("\n");
+    expect(out[0]).toStartWith(`1. spill_get: ${a.id} v1 (spec, queued) a`);
+    expect(text(r)).toContain(`2. spill_set_status: Moved ${a.id}`);
+    // The hints each tool gives still reach Claude.
+    expect(text(r)).toContain("Next: record this build's progress steps");
+    expect(text(r)).toContain(`3. spill_progress: ${a.id}: 0 of 30 steps (0%).`);
+    expect(text(r)).toContain(`4. spill_focus: ${solo.replace(b.id, a.id)}`);
+    expect(store.get(a.id).status).toBe("active");
+    expect(store.todos()[a.id].items.length).toBe(30);
+    expect(store.focus()!.discussing).toEqual([a.id]);
+    // Logged as the calls would be on their own.
+    expect(store.events().filter((e) => e.card === a.id).map((e) => e.action).slice(-3)).toEqual(["status", "steps_planned", "focus"]);
+  });
+
+  test("spill_batch checks every call first and runs nothing if one is wrong (S-56)", () => {
+    const c = claude.draftSpec({ title: "a" });
+    const before = store.events().length;
+    const r = call("spill_batch", { calls: [{ tool: "spill_comment", args: { id: c.id, text: "hi" } }, { tool: "spill_comentt", args: {} }, { tool: "spill_link", args: { from: c.id } }, { tool: "spill_batch", args: { calls: [] } }, { tool: "spill_design_screenshot", args: { spec: c.id, node: "ab-1" } }] });
+    expect(r.result.isError).toBe(true);
+    const t = r.result.content[0].text as string;
+    expect(t).toStartWith("Nothing ran");
+    expect(t).toContain("2. spill_comentt: no such tool");
+    expect(t).toContain("3. spill_link: missing type, to");
+    expect(t).toContain("4. spill_batch: cannot run in a batch");
+    expect(t).toContain("5. spill_design_screenshot: cannot run in a batch");
+    expect(store.events().length).toBe(before);
+    expect(store.get(c.id).comments).toBe("");
+    expect(call("spill_batch", { calls: [] }).result.isError).toBe(true);
+    expect(call("spill_batch", { calls: Array.from({ length: 51 }, () => ({ tool: "spill_board" })) }).result.isError).toBe(true);
+  });
+
+  test("spill_batch stops at the first failing call, keeps what ran, and logs the failure (S-56)", () => {
+    const c = claude.draftSpec({ title: "a" });
+    const r = call("spill_batch", { calls: [{ tool: "spill_comment", args: { id: c.id, text: "one" } }, { tool: "spill_comment", args: { id: c.id, text: "two" } }, { tool: "spill_set_status", args: { id: c.id, status: "active" } }, { tool: "spill_comment", args: { id: c.id, text: "four" } }, { tool: "spill_board" }] });
+    expect(r.result.isError).toBe(true);
+    const t = r.result.content[0].text as string;
+    expect(t).toContain(`1. spill_comment: Commented on ${c.id}`);
+    expect(t).toContain(`2. spill_comment: Commented on ${c.id}`);
+    expect(t).toMatch(/3\. spill_set_status failed: .*queued/);
+    expect(t).toContain("Not run: 4. spill_comment, 5. spill_board");
+    expect(store.get(c.id).comments).toContain("one");
+    expect(store.get(c.id).comments).toContain("two");
+    expect(store.get(c.id).comments).not.toContain("four");
+    const [e] = readLog(store);
+    expect(e).toMatchObject({ source: "mcp", what: "spill_set_status", card: c.id });
+    expect(e.message).toContain("in spill_batch, call 3");
+  });
+
+  test("progress steps are logged for Activity and stay out of the inbox (S-56)", () => {
+    const c = claude.draftSpec({ title: "a" });
+    user.build({ id: c.id });
+    claude.inbox();
+    claude.setStatus({ id: c.id, status: "active" });
+    const before = store.events().length;
+    call("spill_progress", { id: c.id, steps: Array.from({ length: 30 }, (_, i) => ({ text: `s${i + 1}` })) });
+    call("spill_progress", { id: c.id, done: [3, 1, 2] });
+    call("spill_progress", { id: c.id, done: [2] });
+    const steps = Array.from({ length: 31 }, (_, i) => ({ text: `s${i + 1}`, done: i < 4 }));
+    call("spill_progress", { id: c.id, steps });
+    const evs = store.events().slice(before);
+    expect(evs.map((e) => [e.action, e.detail])).toEqual([
+      ["steps_planned", "0 of 30"],
+      ["steps_done", "3 of 30\n1. s1\n2. s2\n3. s3"],
+      ["steps_updated", "4 of 31"],
+      ["steps_done", "4 of 31\n4. s4"],
+    ]);
+    expect(evs.every((e) => e.actor === "claude")).toBe(true);
+    expect(claude.inbox()).toEqual([]);
   });
 
   test("check results are stored per spec and logged (S-13)", () => {

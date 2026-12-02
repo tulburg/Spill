@@ -124,6 +124,7 @@ The `spill` MCP server exposes these tools (all take the project from the workin
 | `spill_checks`       | Record a spec's acceptance check results (`running: true` first, then `results`) so its card shows them. |
 | `spill_reply`        | Answer a board-level message (inbox action `message`); `thread` picks an older thread. |
 | `spill_inbox`        | List what changed since your last call: answers, new user questions, approvals, rejections, messages. |
+| `spill_batch`        | Run several Spill calls in one turn, in order (S-56): `calls: [{tool, args}]`, 1 to 50. Checks every call first and runs nothing if one is wrong; stops at the first failing call and lists what did not run. |
 | `spill_logs`         | The diagnostic log: failed board requests, failed tool calls, page errors, clicks on disabled buttons with their reason, board server output. Read it when the user says something did not work. |
 
 ## 3. Workflow, every session
@@ -181,12 +182,24 @@ The `spill` MCP server exposes these tools (all take the project from the workin
    30 to 100 steps for a typical build; finer is better. Right after finishing each step, report it
    with `spill_progress` `done: [step number]`; send `steps` again to add or split steps. This is
    progress reporting: the user watches the left 75% of the card's progress bar fill as you work,
-   and comments do not move it. Each new build, update builds included, starts it at 0. Steps
-   show nowhere else. Comment on the card with findings, what changed and where ("Req 2 done" or
+   and comments do not move it. Each new build, update builds included, starts it at 0. The
+   steps also show in the spec's Activity tab (S-56): the planned list, then each report with the
+   steps it finished checked off. Comment on the card with findings, what changed and where ("Req 2 done" or
    "Reqs 1-3 done" fills the right 25%, requirements met, which carries over between builds). Record each file you create or change with `spill_files`. Run the
    spec's acceptance checks and record them with `spill_checks` before moving it to `done`.
    A user comment "Fix failing check: <name>" (the app's Fix button) means: set the spec `active`,
    fix it, run the checks again with `spill_checks`, and move it back to `done`.
+   **Fewer turns** (S-56). Every board call is a model turn, and the board itself is fast, so
+   the time goes to turns. Send board calls in the same message as your next action (parallel
+   tool calls), never as a turn of their own when nothing waits on their reply. This matters most
+   for `spill_progress` `done`: report a finished step alongside your next edit or command. When
+   several board calls go together, send them as one `spill_batch`:
+   - starting a build: `spill_get`, set active, progress steps, `spill_focus`;
+   - finishing one: `spill_checks`, `spill_files`, the "Reqs 1-n done" comment, set done, `spill_focus`;
+   - drafting from a brief or a split: specs, questions, links, `spill_focus`, `spill_reply`;
+   - reorganizing: `spill_unlink` and `spill_link` pairs;
+   - design notes: one `spill_design_reply` per note.
+   Read before you write still holds: put the `spill_get` first in the batch.
 6. **Answer messages.** The user can message Claude from the app's corner message button or
    `spill message text [--file path]`, not tied to any card. They show in `spill_inbox` as
    `message`, with any attached files listed as `[attached: path, ...]` (read them); answer each

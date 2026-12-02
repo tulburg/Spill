@@ -1,6 +1,6 @@
-import type { Board } from "./board";
+import { Board } from "./board";
 import { Designs, type Artboard } from "./designs";
-import { formatLog, readLog } from "./log";
+import { cut, formatLog, readLog, writeLog } from "./log";
 import { screenshot } from "./render";
 import type { Card, Focus, SpillEvent } from "./store";
 
@@ -52,7 +52,7 @@ interface Tool {
   description: string;
   inputSchema: { type: "object"; properties: Record<string, unknown>; required?: string[] };
   // A string is sent as text; content is sent as is (S-44: screenshots are images).
-  run: (b: Board, a: any) => string | { content: object[] };
+  run: (b: Board, a: any) => string | { content: object[]; isError?: boolean };
   // Still callable but left out of tools/list (S-48 v2 req 10: spill_todos).
   hidden?: boolean;
 }
@@ -268,7 +268,7 @@ export const TOOLS: Tool[] = [
   {
     name: "spill_progress",
     description:
-      "Report your progress through the spec you are building (active); it fills the left part of the card's progress bar as you work, so report often. Right after setting the spec active, before writing code, record the build as small steps (steps: [{text, done}]): one edit, one test run, one check each, about 1% of the build each, 30 to 100 steps for a typical build. Then, right after finishing each step, report it with done: [step number] (no need to resend the list). Send steps again to add, split or reword steps. Comments do not move the bar. Requirements met (\"Reqs 1-n done\") fill the right part. Each new build starts at 0. Steps are not shown anywhere else.",
+      "Report your progress through the spec you are building (active); it fills the left part of the card's progress bar as you work, so report often. Right after setting the spec active, before writing code, record the build as small steps (steps: [{text, done}]): one edit, one test run, one check each, about 1% of the build each, 30 to 100 steps for a typical build. Then, right after finishing each step, report it with done: [step number] (no need to resend the list). Send steps again to add, split or reword steps. Comments do not move the bar. Requirements met (\"Reqs 1-n done\") fill the right part. Each new build starts at 0. The steps also show in the spec's Activity tab: the planned list, then each report with the steps it finished checked off.",
     inputSchema: {
       type: "object",
       properties: { id: str, steps: { ...{ type: "array", items: { type: "object", properties: { text: str, done: { type: "boolean" } }, required: ["text"] } }, description: "The full list of steps; replaces the current one" }, done: { type: "array", items: { type: "integer" }, description: "Numbers (from 1) of the steps you just finished" } },
@@ -305,12 +305,70 @@ export const TOOLS: Tool[] = [
   // S-44: design tools, named and shaped after OpenDraw's MCP tools.
   ...designTools(),
   {
+    name: "spill_batch",
+    description:
+      "Run several Spill tool calls in one turn, in order, through the same code as calling them one by one (S-56). calls: [{tool, args}], 1 to 50, any Spill tool except spill_batch and spill_design_screenshot. Every tool name and required argument is checked first; if any is wrong nothing runs. It stops at the first call that fails: calls before it stay done, and the reply lists each call's reply, the error, and the calls that did not run. Use it for board calls that go together: starting a build (spill_get, set active, progress steps, focus), finishing one (checks, files, comment, set done, focus), drafting from a brief (specs, questions, links, focus, reply), reorganizing (unlink and link), and design notes (one spill_design_reply each).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        calls: {
+          type: "array",
+          items: { type: "object", properties: { tool: { ...str, description: "A Spill tool name, such as spill_set_status" }, args: { type: "object", description: "That tool's arguments" } }, required: ["tool"] },
+          description: "The calls to run, in order",
+        },
+      },
+      required: ["calls"],
+    },
+    run: (b, a) => runBatch(b, a.calls),
+  },
+  {
     name: "spill_logs",
     description: "The project's diagnostic log (S-54): failed board requests, failed MCP tool calls, errors in the board page, clicks on disabled buttons with the reason, and the board server's output in the app. Read it when the user reports something that did not work. Newest last.",
     inputSchema: { type: "object", properties: { limit: { type: "number", description: "Last n entries (default 50)" }, level: { type: "string", enum: ["error", "warn", "info"], description: "Only entries of this level" } } },
     run: (b, a) => readLog(b.store, { limit: a.limit ?? 50, level: a.level }).map(formatLog).join("\n") || "The log is empty.",
   },
 ];
+
+// S-56: tools a batch cannot run: itself, and the screenshot (an image, not a line of text).
+const NOT_IN_BATCH = new Set(["spill_batch", "spill_design_screenshot"]);
+
+function runBatch(b: Board, calls: unknown): string | { content: object[]; isError: true } {
+  if (!Array.isArray(calls) || !calls.length) throw new Error("Pass calls: [{tool, args}], 1 to 50 of them");
+  if (calls.length > 50) throw new Error(`${calls.length} calls; a batch takes 1 to 50`);
+  // Req 2: check every call before running any, so a typo does not leave a half-run batch.
+  const bad: string[] = [];
+  const runs = calls.map((c: any, i) => {
+    const tool = TOOLS.find((t) => t.name === c?.tool);
+    const args = c?.args ?? {};
+    if (!tool) bad.push(`${i + 1}. ${c?.tool ?? "(no tool)"}: no such tool`);
+    else if (NOT_IN_BATCH.has(tool.name)) bad.push(`${i + 1}. ${tool.name}: cannot run in a batch`);
+    else if (typeof args !== "object" || Array.isArray(args)) bad.push(`${i + 1}. ${tool.name}: args must be an object`);
+    else {
+      const missing = (tool.inputSchema.required ?? []).filter((k) => args[k] === undefined);
+      if (missing.length) bad.push(`${i + 1}. ${tool.name}: missing ${missing.join(", ")}`);
+    }
+    return { tool: tool!, args };
+  });
+  if (bad.length) throw new Error(`Nothing ran; fix these calls:\n${bad.join("\n")}`);
+  const out: string[] = [];
+  for (const [i, { tool, args }] of runs.entries()) {
+    try {
+      // A fresh Board per call, as the server gives each call on its own.
+      const r = tool.run(new Board(b.store, b.actor), args);
+      const text = typeof r === "string" ? r : r.content.map((x: any) => (x.type === "text" ? x.text : `[${x.type}]`)).join("\n");
+      out.push(`${i + 1}. ${tool.name}: ${text}`);
+    } catch (e) {
+      // Req 3: logged as the call would be on its own (S-54), then the rest is skipped.
+      const msg = (e as Error).message;
+      writeLog(b.store, { source: "mcp", level: "error", what: tool.name, card: typeof args.id === "string" ? args.id : typeof args.spec === "string" ? args.spec : undefined, message: `${msg} (arguments: ${JSON.stringify(cut(args))}; in spill_batch, call ${i + 1})` });
+      out.push(`${i + 1}. ${tool.name} failed: ${msg}`);
+      const rest = runs.slice(i + 1).map((r, j) => `${i + j + 2}. ${r.tool.name}`);
+      if (rest.length) out.push(`Not run: ${rest.join(", ")}`);
+      return { content: [{ type: "text", text: out.join("\n") }], isError: true };
+    }
+  }
+  return out.join("\n");
+}
 
 function boardLine(x: Artboard): string {
   return `${x.id.padEnd(6)} ${x.variant ? `${x.variant}  ` : ""}${x.width} x ${x.height}  ${x.status.padEnd(8)} ${x.title}`;

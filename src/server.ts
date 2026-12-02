@@ -10,6 +10,14 @@ import type { Brief, Store } from "./store";
 const UI_DIR = join(import.meta.dir, "..", "ui");
 const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")).version;
 
+// The board page gets the latest 200 events. S-56: progress steps (one event per report, 30 to 100
+// a build) have their own allowance of 300, so a build does not push other cards' activity out.
+function recentEvents(store: Store) {
+  const all = store.events();
+  const keep = new Set([...all.filter((e) => e.action.startsWith("steps_")).slice(-300), ...all.filter((e) => !e.action.startsWith("steps_")).slice(-200)]);
+  return all.filter((e) => keep.has(e));
+}
+
 // S-39: app-wide settings shared by every project window, in ~/.spill/settings.json.
 const THEMES = ["system", "light", "dark"];
 function settingsFile() {
@@ -154,7 +162,7 @@ export async function startServer(store: Store, port = 4747) {
       "/app.css": () => new Response(Bun.file(join(UI_DIR, "app.css"))),
       "/logo.svg": () => new Response(Bun.file(join(UI_DIR, "logo.svg")), { headers: { "content-type": "image/svg+xml" } }),
       "/app.js": async () => new Response(await bundle(), { headers: { "content-type": "text/javascript" } }),
-      "/api/board": () => json({ project: store.config().project, cards: store.all(), focus: store.focus(), checks: store.checks(), todos: store.todos(), files: store.files(), rejections: new Board(store, "user").rejections().map((r) => ({ id: r.card.id, reason: r.reason, at: r.at })), events: store.events().slice(-200), versions: Object.fromEntries(store.all().filter((c) => c.kind === "spec" && store.versions(c.id).length).map((c) => [c.id, new Board(store, "user").versions(c)])), messages: store.events().filter((e) => e.card === "-" && (e.action === "message" || e.action === "reply")), messageState: store.messageState(), root: dirname(store.dir), designs: designSummary(), feedback: feedbackSummary(), approvedDesigns: approvedSummary(), specVersions: Object.fromEntries(store.all().filter((c) => c.kind === "spec").map((c) => [c.id, new Board(store, "user").version(c)])), blank: new Board(store, "user").blank(), brief: briefInfo(store.brief()), briefDraft: briefInfo(store.briefDraft()) }),
+      "/api/board": () => json({ project: store.config().project, cards: store.all(), focus: store.focus(), checks: store.checks(), todos: store.todos(), files: store.files(), rejections: new Board(store, "user").rejections().map((r) => ({ id: r.card.id, reason: r.reason, at: r.at })), events: recentEvents(store), versions: Object.fromEntries(store.all().filter((c) => c.kind === "spec" && store.versions(c.id).length).map((c) => [c.id, new Board(store, "user").versions(c)])), messages: store.events().filter((e) => e.card === "-" && (e.action === "message" || e.action === "reply")), messageState: store.messageState(), root: dirname(store.dir), designs: designSummary(), feedback: feedbackSummary(), approvedDesigns: approvedSummary(), specVersions: Object.fromEntries(store.all().filter((c) => c.kind === "spec").map((c) => [c.id, new Board(store, "user").version(c)])), blank: new Board(store, "user").blank(), brief: briefInfo(store.brief()), briefDraft: briefInfo(store.briefDraft()) }),
       // S-45: one artboard's HTML, for the spec viewer's previews and larger canvas.
       "/api/designs/:spec/:id": (req) => {
         const { spec, id } = req.params;
