@@ -103,7 +103,7 @@ function main(argv: string[]): void {
 
   switch (cmd) {
     case "board":
-      console.log(b.board().map(summary).join("\n") || "The board is empty.");
+      console.log(b.board().map((c) => summary(c, c.kind === "spec" ? b.versionLabel(c) : undefined)).join("\n") || "The board is empty.");
       break;
     case "show":
       need(1, "ID");
