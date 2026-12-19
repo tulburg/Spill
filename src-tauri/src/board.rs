@@ -1,0 +1,194 @@
+// S-71: one board process per open project (`spill board-pipe`, bun), reached over its stdin and
+// stdout instead of a port. Windows load spill://localhost/ and every request they make goes down
+// the pipe as one line (see src/pipe.ts for the format); the answers come back by id. When the
+// board files change the process says so and the app tells that project's windows. If the process
+// exits while its window is open, the app starts it again.
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use tauri::http::{Request, Response};
+use tauri::UriSchemeResponder;
+
+pub struct Board {
+    pub root: PathBuf,
+    child: Mutex<Option<Child>>,
+    stdin: Mutex<Option<ChildStdin>>,
+    pending: Mutex<HashMap<u64, UriSchemeResponder>>,
+    next: AtomicU64,
+    pub closed: AtomicBool,
+}
+
+// What the board process tells the app, besides answers.
+pub enum Event {
+    Ready,
+    Change,
+    Down(String),
+    // A line the process wrote to stderr.
+    Log(String),
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn b64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { B64[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+pub fn b64_decode(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0);
+    for b in s.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+        acc = acc << 6 | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
+}
+
+fn reply(r: UriSchemeResponder, status: u16, kind: &str, body: Vec<u8>) {
+    let res = Response::builder().status(status).header("content-type", kind).header("cache-control", "no-store").body(body);
+    if let Ok(res) = res {
+        r.respond(res);
+    }
+}
+
+impl Board {
+    pub fn new(root: PathBuf) -> Arc<Board> {
+        Arc::new(Board { root, child: Mutex::new(None), stdin: Mutex::new(None), pending: Mutex::new(HashMap::new()), next: AtomicU64::new(1), closed: AtomicBool::new(false) })
+    }
+
+    // Start the process and a thread that reads its answers and events. `on` gets every event;
+    // after Down, the board starts again on its own unless it was closed.
+    pub fn start(self: &Arc<Board>, cmd: Vec<String>, on: Arc<dyn Fn(Event) + Send + Sync>) -> Result<(), String> {
+        // S-36 v3 (D-60): its own process group, so stopping the group of whatever started the app
+        // (a terminal or a Claude session closing) does not stop the board too.
+        let mut child = Command::new(&cmd[0])
+            .args(&cmd[1..])
+            .current_dir(&self.root)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let out = child.stdout.take().ok_or("no stdout")?;
+        let err = child.stderr.take();
+        *self.stdin.lock().unwrap() = child.stdin.take();
+        *self.child.lock().unwrap() = Some(child);
+        let board = self.clone();
+        let on2 = on.clone();
+        if let Some(err) = err {
+            thread::spawn(move || {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    on2(Event::Log(line));
+                }
+            });
+        }
+        thread::spawn(move || {
+            let mut lines = BufReader::new(out);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match lines.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let mut parts = line.trim_end_matches(['\r', '\n']).splitn(4, '\t');
+                let head = parts.next().unwrap_or("");
+                if head == "event" {
+                    match parts.next() {
+                        Some("ready") => on(Event::Ready),
+                        Some("change") => on(Event::Change),
+                        _ => {}
+                    }
+                    continue;
+                }
+                let Ok(id) = head.parse::<u64>() else { continue };
+                let status = parts.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(500);
+                let kind = parts.next().unwrap_or("").to_string();
+                let body = b64_decode(parts.next().unwrap_or(""));
+                if let Some(r) = board.pending.lock().unwrap().remove(&id) {
+                    reply(r, status, &kind, body);
+                }
+            }
+            // The process is gone: fail what it never answered, then start it again.
+            let status = board.child.lock().unwrap().take().map(|mut c| c.wait().map(|s| s.to_string()).unwrap_or_default()).unwrap_or_default();
+            *board.stdin.lock().unwrap() = None;
+            for (_, r) in board.pending.lock().unwrap().drain() {
+                reply(r, 503, "text/plain", b"The board is restarting".to_vec());
+            }
+            if board.closed.load(Ordering::SeqCst) {
+                return;
+            }
+            on(Event::Down(format!("board process exited unexpectedly ({status}); starting it again")));
+            thread::sleep(Duration::from_millis(500));
+            while !board.closed.load(Ordering::SeqCst) {
+                match board.start(cmd.clone(), on.clone()) {
+                    Ok(()) => return,
+                    Err(e) => on(Event::Down(format!("could not start the board again: {e}"))),
+                }
+                thread::sleep(Duration::from_secs(2));
+            }
+        });
+        Ok(())
+    }
+
+    // Send a window's request down the pipe; the reader thread answers it.
+    pub fn request(&self, req: Request<Vec<u8>>, r: UriSchemeResponder) {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let kind = req.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").replace(['\t', '\n'], " ");
+        let line = format!("{id}\t{}\t{}\t{kind}\t{}\n", req.method(), req.uri(), b64_encode(req.body()));
+        self.pending.lock().unwrap().insert(id, r);
+        let sent = self.stdin.lock().unwrap().as_mut().is_some_and(|s| s.write_all(line.as_bytes()).and_then(|_| s.flush()).is_ok());
+        if !sent {
+            if let Some(r) = self.pending.lock().unwrap().remove(&id) {
+                reply(r, 503, "text/plain", b"The board is restarting".to_vec());
+            }
+        }
+    }
+
+    pub fn stop(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        *self.stdin.lock().unwrap() = None;
+        if let Some(mut c) = self.child.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn base64_round_trips() {
+        for s in ["", "a", "ab", "abc", "abcd", "hello world\n\t{\"x\":1}"] {
+            assert_eq!(b64_decode(&b64_encode(s.as_bytes())), s.as_bytes());
+        }
+        assert_eq!(b64_encode(b"abcd"), "YWJjZA==");
+    }
+}

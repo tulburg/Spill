@@ -4,17 +4,17 @@ Spill is an interface for managing agentic work. You hand a project to an AI age
 
 Every question, spec and decision is a card on a canvas, colored by status, so you can see at a glance what is open, what is waiting on you, what is approved and what the agent is building right now.
 
-Spill is not tied to one agent. Claude Code, Dots, Grok, Muse or any other agent can work on a Spill board: agents that speak MCP connect to the Spill MCP server, which this repo also builds, and any agent that can edit files in the project can work on the board's files directly.
+Spill is not tied to one agent. Claude Code, Codex CLI, Gemini CLI or any other agent that can run a shell command works on a Spill board through the `spill` command, which this repo builds.
 
 ![The Spill board in light mode](docs/screenshots/board-light.jpg)
 
 ## How it works
 
-1. **You write a project brief.** A new board opens on the brief: one message, written like a README, with any files the agent should read (docs, screenshots, videos).
-2. **The agent drafts the board.** It reads the brief and adds sections, specs in draft, and a question for everything the brief leaves open.
+1. **You describe the project.** A new board opens on a chat box: one message, as long as you like (paste a README), with any files the agent should read (docs, screenshots, videos).
+2. **The agent drafts the board.** It reads your message and adds sections, specs in draft, and a question for everything it leaves open.
 3. **You answer and approve.** Questions show their options on the card. Each answer is recorded as a decision and unblocks the spec it was holding. When a spec is right, you press **Build**.
 4. **The agent builds and reports.** It builds queued specs one at a time, in order, filling the card's progress bar step by step, then records its acceptance checks and the files it touched, and marks the spec done.
-5. **You follow up.** Ask for a change on a done spec, reject one with a reason, or edit the brief to change the project wider than one spec. The agent picks every change up from its inbox.
+5. **You follow up.** Ask for a change on a done spec, reject one with a reason, or send a message to change the project wider than one spec. The agent picks every change up from its inbox.
 
 The rules that keep this honest:
 
@@ -55,7 +55,9 @@ You move a spec to `queued` by pressing **Build**, and to `rejected` with a reas
 
 ### Spec sheet
 
-Opening a card shows it in full: overview, activity (the agent's build steps as it reports them), links, the files the agent recorded for it, and the raw file. Specs keep a version history, so you can compare the current text with any earlier version and see what changed, word by word. Build, Reject, Revert and Update requests all happen here.
+Opening a card shows it in full: overview, activity (the agent's build steps as it reports them), links, the files the agent recorded for it, and the raw file. Specs keep a version history, so you can compare the current text with any earlier version and see what changed, word by word.
+
+**Discuss.** A spec's conversation happens in its own window: "Discuss this spec" at the bottom of the sheet, or a click on a spec's Question or Design badge, opens it. The timeline holds your messages and the agent's, its changes to the spec, every question with its answer controls and every design to sign off; the spec's parts (Requirements, Acceptance checks, Checks) slide in from the right, and Build and Reject sit in the header.
 
 ![A spec open in the side sheet](docs/screenshots/spec-sheet.jpg)
 
@@ -64,10 +66,6 @@ Opening a card shows it in full: overview, activity (the agent's build steps as 
 Questions show their options right on the card. Pick one (or several for multi-choice questions), or type your own answer. An answer of your own is a redirect: the agent reads it and records it, drops the question, or rewrites it.
 
 ![A question with its options](docs/screenshots/question.jpg)
-
-### Project brief
-
-The brief is the project's source of truth for intent. It opens from the project menu at any time, edits like a README (Markdown shortcuts render as you type) and takes files. Sending a changed brief gives the agent the diff, and the agent brings the board in line with it: it updates the specs the change touches, drafts new ones and proposes removing the ones it drops.
 
 ### Designs
 
@@ -88,27 +86,21 @@ UI specs own their designs. The agent draws artboards with the `spill_design_*` 
 
 ## Connecting an agent
 
-There are two ways in. Use MCP where the agent supports it; it is faster and keeps the agent to the board's rules.
+Agents reach the board through one command, `spill call`, run from the project's folder. There is nothing to configure and no server to run: any agent with a shell can use it.
 
-### Through MCP
-
-`spill mcp` runs the Spill MCP server on stdio, against the nearest `.spill/` folder. Add it to your agent's MCP configuration. Most MCP clients use this shape (see [`.spill/mcp.example.json`](.spill/mcp.example.json)):
-
-```json
-{
-  "mcpServers": {
-    "spill": { "command": "spill", "args": ["mcp"] }
-  }
-}
+```
+spill help tools                               the tools, one line each
+spill help spill_checks                        what one tool takes
+spill call spill_inbox
+spill call spill_set_status --id S-3 --status active
+spill call spill_batch @calls.json             long or nested arguments as one JSON object in a file
 ```
 
-For Claude Code, that goes in the project's `.mcp.json`. Other agents have their own settings file or screen for MCP servers; the command is the same. Once the agent is restarted, `spill_board` should return the board. The server also sends the agent its working rules when it connects.
+Arguments are flags named after the tool's arguments; lists take commas, objects take JSON. A failed call prints the reason on stderr and exits non-zero. Design screenshots are saved as PNG files and the path is printed.
 
-The stdio server runs where the board's folder is. A cloud agent that works in its own copy of the repo can run `spill mcp` there too, or use the files below; either way its changes reach your board when you pull them.
+So the agent does not ask before every call, allow the command once: in Claude Code add `Bash(spill:*)` to `permissions.allow` in the project's `.claude/settings.json`; in Codex CLI and Gemini CLI allow `spill` in their shell approval settings.
 
-### Through the board files
-
-An agent without MCP can work on the board by editing `.spill/` directly, following the rules in [`.spill/SPILL.md`](.spill/SPILL.md) (card format, statuses, links, the event log). The app picks file changes up as they land.
+A cloud agent working in its own copy of the repo can run `spill call` there; its changes reach your board when you pull them.
 
 ### Telling the agent how to work
 
@@ -116,23 +108,32 @@ Copy [`.spill/SPILL.md`](.spill/SPILL.md) into the project's `.spill/` folder an
 
 ## Requirements
 
-- [Bun](https://bun.sh) 1.3 or later.
-- For the desktop app: Rust and Cargo (Tauri 2). Without them, use `spill serve` and a browser.
+- macOS. The installed app needs nothing else; building it from source needs [Bun](https://bun.sh) 1.3 or later and Rust with Cargo (Tauri 2).
+- The board opens only in the app; nothing listens on a port (S-71).
 - For design screenshots (`spill_design_screenshot`): macOS with `swiftc` (Xcode command line tools). The renderer is compiled on first use into `~/.spill/bin`.
 
 ## Setup
 
-Install the `spill` command from a clone of this repo:
+Install the app: download `Spill-<version>.zip` from the [latest release](https://github.com/tulburg/Spill/releases/latest), unzip it and move `Spill.app` to Applications, then open it. Until releases are signed with a Developer ID, macOS asks once: right-click Spill, choose Open, then Open. On launch Spill checks for a newer release and offers to install it and restart; from the terminal, `spill update` does the same and `spill --version` prints the version. On first launch it offers to put the `spill` command on your PATH (a link in `/usr/local/bin`, or `~/.local/bin` when that is not writable); Settings shows where it is and can add it later. The `spill` command is inside the app (`Spill.app/Contents/Resources/bin/spill`), so no clone of this repo and no bun are needed.
+
+To build `Spill.app` and `Spill.zip` yourself (into `dist/`):
 
 ```bash
-git clone https://github.com/tulburg/Spill.git
+./scripts/build-app.sh
 ```
+
+Or run from a clone, with bun: `git clone https://github.com/tulburg/Spill.git`, then `cd Spill && bun link`.
+
+Then tell your agent, in the project, "Setup spill". That is the only message you need to send: the agent runs the command below and follows what it prints, and everything after that happens on the board.
 
 ```bash
-cd Spill && bun link
+spill setup
 ```
 
-Give a project a board by creating a `.spill/` folder at its root with a `config.json` (copy [`.spill/config.json`](.spill/config.json) and change `project`) and a copy of [`.spill/SPILL.md`](.spill/SPILL.md). Spill finds the nearest `.spill/` folder from the current directory. Then connect your agent as described above.
+It creates the `.spill/` folder (`config.json` and `SPILL.md`), points `CLAUDE.md` (or `AGENTS.md`) at the rules (removing an old `spill` entry from `.mcp.json` if an earlier setup wrote one), and opens the board in the app. It never overwrites what is already there, so it is safe to run again.
+
+- **Agents: run `spill setup`; do not write these files by hand.** Then work through `spill call` (`spill help tools` lists the tools).
+- To have Spill hand the agent your actions as they happen, connect it with `spill agent add` (S-74, S-75); the app's board process, or `spill run`, then starts it on each Build, answer or message. A session Spill did not start sees the board only when it calls `spill_inbox`.
 
 ## Usage
 
@@ -142,15 +143,16 @@ Open the board:
 spill app
 ```
 
-Or serve it for a browser (default port 4747):
-
-```bash
-spill serve
-```
+The app runs each open project's board as a child process (`spill board-pipe`) and talks to it over
+its stdin and stdout; windows load `spill://localhost/`. No port is opened, and a board process
+that stops is started again while its window shows "Reconnecting".
 
 Every board action also works from the terminal:
 
 ```
+spill setup                     give this project a board and open it
+spill call TOOL [--flag value]  run a Spill tool as the agent (@file or - for JSON arguments)
+spill help [TOOL]               the commands; with TOOL, that tool's flags (spill help tools lists them)
 spill board                     list every card
 spill show ID                   one card in full
 spill build S-n                 approve a spec and queue it for the agent to build
@@ -164,17 +166,28 @@ spill log [n]                   last n events (default 20)
 spill logs [--errors] [n]       the diagnostic log: what failed and why (default last 50)
 spill focus                     what the agent is discussing now and next
 spill message text [--file p]   message the agent, not about any card, optionally with files
-spill app [port]                open the board in a Spill window (adds a window if Spill is open)
-spill serve [port]              serve the board for a browser
-spill mcp                       run the MCP server on stdio (for the agent)
+spill app                       open the board in a Spill window (adds a window if Spill is open)
+spill run                       run this board's agent without the app: it gets each action you take
+spill agent [list]              the connected agents, their state and the default
+spill agent add NAME [--stdin | --session] -- COMMAND...   connect an agent: the prompt goes last, on stdin,
+                                or (--session) it stays open and takes stream-json messages
+                                (use --stdin when the command ends in a flag that takes several values,
+                                such as claude's --allowedTools, or the prompt is read as one of them)
+spill agent test NAME           run it once and report whether it is available
+spill agent remove NAME         disconnect it (its cards stay)
+spill agent default NAME [--project]   the default agent, app-wide or for this project
 ```
 
-## MCP tools
+## Agent tools
+
+Run with `spill call TOOL`; `spill help TOOL` gives each one's flags.
+
 
 | Tool | What it does |
 |------|--------------|
-| `spill_inbox` | What you changed since the agent last looked: Build presses, rejections, reverts, answers, comments, messages, brief changes, design feedback. |
+| `spill_inbox` | What you changed since the agent last looked: Build presses, rejections, reverts, answers, comments, messages, design feedback. |
 | `spill_board`, `spill_get` | Read the whole board, or one card in full. |
+| `spill_section` | Create a section. |
 | `spill_draft_spec`, `spill_update` | Draft a spec; edit a card's title, body or section. |
 | `spill_ask`, `spill_record` | Ask a question (optionally blocking specs); record a decision. |
 | `spill_set_status` | Move a card (never to approved, queued or rejected). |
@@ -196,7 +209,6 @@ spill mcp                       run the MCP server on stdio (for the agent)
 .spill/
   config.json        project name, statuses, limits
   SPILL.md           instructions for the agent
-  BRIEF.md           the project brief (older ones under briefs/)
   cards/<ID>.md      one card per file: front matter (id, kind, title, status, section, links), body, comments
   events.jsonl       every change, from either side, appended
   state.json         ID counters and the inbox cursor
@@ -204,19 +216,20 @@ spill mcp                       run the MCP server on stdio (for the agent)
   files.json         files recorded per spec
   versions/          spec text versions and approved design snapshots
   designs/S-n/       a spec's artboards and review feedback
-  attachments/       files attached to the brief, messages and comments
+  attachments/       files attached to messages and comments
 ```
 
 ## Current limits
 
 - The app still labels the agent's work as "Claude" (for example "Claude building") and writes the agent's events as `claude`, whichever agent is connected.
-- The MCP server runs over stdio only. There is no hosted board or remote MCP endpoint yet, so a cloud agent shares the board through the repo.
+- There is no hosted board, so a cloud agent shares the board through the repo.
 
 ## Development
 
 ```
-src/        CLI, board model, store, HTTP server, MCP server and tools, designs, renderer
-ui/         the board UI (TypeScript, served by the board server)
+src/        CLI and agent tools, board model, store, board request handler and pipe, designs, renderer
+scripts/    build-app.sh: the installable app (compiled spill binary inside Spill.app); release.sh VERSION: stamp, build, tag and publish a GitHub Release
+ui/         the board UI (TypeScript, served to the app's windows by the board process)
 src-tauri/  the desktop app shell
 test/       bun tests
 ```

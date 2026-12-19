@@ -617,48 +617,18 @@
     ]
   },
   "S-36": {
-    "at": "2026-11-14T21:24:35.927Z",
+    "at": "2026-12-19T09:47:24.979Z",
     "running": false,
     "results": [
       {
-        "name": "Open Recent lists both projects, newest first",
+        "name": "Checks 1-8 (menus, recents, resume)",
         "pass": true,
-        "detail": "Unchanged; confirmed by you in D-25"
+        "detail": "Unchanged since v2; the only code change is one spawn option."
       },
       {
-        "name": "Recent project opens on a free port, or comes forward",
+        "name": "Board servers survive their launcher's group being stopped",
         "pass": true,
-        "detail": "Unchanged; confirmed in D-25"
-      },
-      {
-        "name": "Open Project... on a folder without .spill shows an error",
-        "pass": true,
-        "detail": "Unchanged"
-      },
-      {
-        "name": "Window menu lists both and switches",
-        "pass": true,
-        "detail": "Unchanged; confirmed in D-25"
-      },
-      {
-        "name": "Closing a window removes it and stops its server",
-        "pass": true,
-        "detail": "Unchanged; confirmed in D-25"
-      },
-      {
-        "name": "Quit with two projects, open again: both windows come back",
-        "pass": true,
-        "detail": "Test instance, two scratch projects: relaunched with no project, both windows reopened on new ports and the front one got the focus (3 runs)."
-      },
-      {
-        "name": "Close every window, quit, open: most recent project opens",
-        "pass": true,
-        "detail": "Test instance: closed both windows through the window close path (a temporary test-only socket command calling close, the same event the close button sends, since removed). The saved list went from 2 to 1 to empty, the app quit, and both servers stopped. A relaunch with no project opened the most recent project."
-      },
-      {
-        "name": "A saved project whose folder was deleted is skipped",
-        "pass": true,
-        "detail": "Removed one project's .spill: launch opened only the other, no alert."
+        "detail": "Test app on scratch boards (separate HOME), started from a shell: its board server ran in its own process group, and stopping the shell's group left the server running. The test app itself was stopped with that group, which differs from 2026-12-19, when the app kept running and only its four servers died. So the group kill may not be what happened that night (see comment)."
       }
     ]
   },
@@ -1025,28 +995,53 @@
     ]
   },
   "S-55": {
-    "at": "2026-12-02T10:51:02.648Z",
+    "at": "2026-12-12T21:47:04.404Z",
     "running": false,
     "results": [
       {
-        "name": "v4 header, placeholder and padding",
+        "name": "Version tag and Compared with row",
         "pass": true,
-        "detail": "Board copy (browser) and the app's WebKit view on a blank board: one header row with the 15px title and the close button at the top right (8px), a line, the text with 20px padding, placeholder 'Describe the project and add necessary files', bottom row 16px 20px."
+        "detail": "Scratch board with 3 sends: the header shows v3, the row lists 'Nothing, show the brief', v2, then 'v1 First brief'. A board with no brief shows no tag and no row. Chromium and WebKit."
       },
       {
-        "name": "Open from the menu: caret in the box (browser)",
+        "name": "Diff against an earlier version",
         "pass": true,
-        "detail": "Opened from the project menu and typed without clicking: the text landed in the box."
+        "detail": "v1 against v3: the edited goal shows once with word marks, the new goal and 'Sign in' as added, counts +2 -0 ~1. Chromium and WebKit, light and dark."
       },
       {
-        "name": "Caret in the box in the Spill app (WebKit)",
+        "name": "Numbered item added at the top",
         "pass": true,
-        "detail": "Real Spill app, opened from the project menu: caret blinks at the start of the empty box without a click; typing '- a **b** c' formats as you type with the caret staying at the end; the source keeps its marks."
+        "detail": "v2 against v3: only '1. Sign in' shows as added (+1). Unit test too."
       },
       {
-        "name": "Unit tests",
+        "name": "Files added and removed",
         "pass": true,
-        "detail": "82 pass."
+        "detail": "The added PDF shows with +, the removed image with -, under the diff."
+      },
+      {
+        "name": "Send disabled in a diff; draft and caret kept",
+        "pass": true,
+        "detail": "Send is disabled and the plus button is gone while a diff shows. Back on the brief, the draft text and caret position are the same. Closing during a diff and reopening starts on the editor. Chromium and WebKit; WebKit first lost the caret, fixed."
+      },
+      {
+        "name": "Inbox names the versions",
+        "pass": true,
+        "detail": "'Project brief (v1): ...' and 'Project brief changed (v2 from v1): ...' with the diff and file changes."
+      },
+      {
+        "name": "Versions from files already in .spill/briefs/",
+        "pass": true,
+        "detail": "Unit test: an older file placed in briefs/ becomes v1 and the rest follow in order."
+      },
+      {
+        "name": "Unit tests (v6)",
+        "pass": true,
+        "detail": "115 pass, 0 fail."
+      },
+      {
+        "name": "Editor, paste, drafts and focus (v5)",
+        "pass": true,
+        "detail": "Carried over from the v5 build: headings, lists, quote, code, divider, inline styles, pasted README, Markdown on disk and focus on open all passed then. Not re-run one by one for v6; the editor file itself did not change."
       }
     ]
   },
@@ -1092,6 +1087,371 @@
         "name": "Unit tests pass",
         "pass": true,
         "detail": "86 pass"
+      }
+    ]
+  },
+  "S-59": {
+    "at": "2026-12-11T21:53:19.455Z",
+    "running": false,
+    "results": [
+      {
+        "name": "spill wait exits on a later event, and at once on an earlier unread one",
+        "pass": true,
+        "detail": "two tests; also by hand on a board copy"
+      },
+      {
+        "name": "spill wait ignores Claude's own events",
+        "pass": true
+      },
+      {
+        "name": "inbox first line names the wake state; spec replies carry the reminder once (once per batch); spill_board does not",
+        "pass": true,
+        "detail": "three tests; spill_design_read is left without it so design HTML stays clean"
+      },
+      {
+        "name": "Live: a fresh session arms spill wait by itself, and a user action reaches it",
+        "pass": true,
+        "detail": "a headless sonnet session on a board copy, asked only to set up and sync, ran `spill wait` in the background after its first spill_inbox. A spill wait in this session's background exited with the comment as soon as it landed on the copy and woke the session."
+      },
+      {
+        "name": "bun test passes",
+        "pass": true,
+        "detail": "99 pass, 0 fail"
+      }
+    ]
+  },
+  "S-60": {
+    "at": "2026-12-19T09:44:05.083Z",
+    "running": false,
+    "results": [
+      {
+        "name": "Gather and burst (fake relay)",
+        "pass": true,
+        "detail": "Tests."
+      },
+      {
+        "name": "Retries, stop on read, no doubles",
+        "pass": true,
+        "detail": "Tests."
+      },
+      {
+        "name": "No token turns waking off with the reason",
+        "pass": true,
+        "detail": "Tests."
+      },
+      {
+        "name": "Wake message holds no card text or token",
+        "pass": true,
+        "detail": "Tests."
+      },
+      {
+        "name": "Live: idle session woken by a Build press",
+        "pass": true,
+        "detail": "Run by the user (D-61): it woke and started the build."
+      },
+      {
+        "name": "Live: a session in auto mode",
+        "pass": true,
+        "detail": "Run by the user (D-61): woke in every mode they use."
+      },
+      {
+        "name": "Unit tests",
+        "pass": true,
+        "detail": "123 pass, 0 fail."
+      }
+    ]
+  },
+  "S-61": {
+    "at": "2026-12-11T22:00:56.584Z",
+    "running": false,
+    "results": [
+      {
+        "name": "spill_draft_spec without checked is refused; with it, the card's first comment holds the text",
+        "pass": true,
+        "detail": "a batch with a draft missing checked runs nothing"
+      },
+      {
+        "name": "A draft that mostly matches S-n lists it; an unrelated draft lists nothing",
+        "pass": true,
+        "detail": "On the real board, S-57's text as a new draft lists S-55 and S-34, the specs it was really an update to."
+      },
+      {
+        "name": "Instructions and SPILL.md carry the before-drafting rule",
+        "pass": true
+      },
+      {
+        "name": "bun test passes",
+        "pass": true,
+        "detail": "113 pass, 0 fail"
+      }
+    ]
+  },
+  "S-62": {
+    "at": "2026-12-19T09:43:53.952Z",
+    "running": false,
+    "results": [
+      {
+        "name": "spill setup files",
+        "pass": true,
+        "detail": "Tests and by hand."
+      },
+      {
+        "name": "Waker ends and hands over",
+        "pass": true,
+        "detail": "Tests plus real processes."
+      },
+      {
+        "name": "Background waker reaches a real desktop session",
+        "pass": true,
+        "detail": "Scratch folder, brief by script, woke about 11 s later."
+      },
+      {
+        "name": "spill call",
+        "pass": true,
+        "detail": "Tests."
+      },
+      {
+        "name": "spill_section",
+        "pass": true,
+        "detail": "Tests."
+      },
+      {
+        "name": "Unit tests",
+        "pass": true,
+        "detail": "123 pass, 0 fail."
+      },
+      {
+        "name": "Live: one message sets up a new project",
+        "pass": true,
+        "detail": "Run by the user in a brand-new session (D-62): it worked with one message."
+      }
+    ]
+  },
+  "S-70": {
+    "at": "2026-12-19T10:57:28.015Z",
+    "running": false,
+    "results": [
+      {
+        "name": "Fresh headless Claude Code session builds a small spec through spill, no quoting denial",
+        "pass": true,
+        "detail": "Scratch board, Sonnet, only file tools and Bash(spill:*) allowed. First run: done in 19 turns, 42 s, $0.37, but one denial: a JSON heredoc piped to spill call (Claude Code flags heredocs with braces and quotes). Added @file arguments and made the docs teach them. Second run: spec done, script correct, every spill call accepted (batches via @file). Its other denials were outside spill call: backgrounding spill wait (the listener, kept until S-66), and chmod, git and rm, which the test allowlist did not include."
+      },
+      {
+        "name": "spill help spill_checks shows its arguments; a missing required one exits non-zero with the reason",
+        "pass": true,
+        "detail": "Test plus by hand: --id <string> (required), --running, --results <object list>; spill call spill_set_status --id S-1 prints 'needs --status' on stderr, exit 1."
+      },
+      {
+        "name": "A design is drawn and screenshotted through spill",
+        "pass": true,
+        "detail": "Test: create artboard, write HTML and screenshot through the CLI; the PNG path is printed and the file is a PNG."
+      },
+      {
+        "name": "spill setup removes an old spill MCP entry and keeps the others",
+        "pass": true,
+        "detail": "Test plus scratch run: 'Removed the old spill entry from .mcp.json'; the other server stayed."
+      },
+      {
+        "name": "No file in src/ or test/ refers to the MCP server; bun test passes",
+        "pass": true,
+        "detail": "src/mcp.ts deleted; the remaining mentions are setup's .mcp.json cleanup and OpenDraw provenance comments. bun test: 126 pass, 0 fail."
+      }
+    ]
+  },
+  "S-71": {
+    "at": "2026-12-19T11:15:29.770Z",
+    "running": false,
+    "results": [
+      {
+        "name": "Nothing Spill started listens on any port",
+        "pass": true,
+        "detail": "Test app (its own bundle id and HOME) on a scratch copy of this board: lsof -iTCP -sTCP:LISTEN on the app and its board process shows nothing. Checked with one project open, plus a design window on the same board, not two separate projects."
+      },
+      {
+        "name": "A change made with spill shows in the open window within a second",
+        "pass": true,
+        "detail": "spill call spill_comment on the scratch board: the window fetched the board again within 1 s. The design window also refreshed by itself when a design folder changed."
+      },
+      {
+        "name": "Killing a window's board process: the window reconnects and keeps working",
+        "pass": true,
+        "detail": "kill -9 on the board process: the app logged it, started a new one and the window reloaded the board. A capture 0.2 s after the kill shows 'Reconnecting' in the top bar with the board still on screen."
+      },
+      {
+        "name": "Answering, Build, uploads and design review work on a scratch board",
+        "pass": true,
+        "detail": "In the test app: answered Q-57 (D-69), pressed Build on S-63 (queued), added a design comment in S-68's design window (saved to feedback.json). Upload: a 3 MB file arrived empty at first (WebKit drops File bodies on custom-scheme requests); the brief upload now sends an ArrayBuffer, and a 3 MB upload through the window arrived byte for byte."
+      },
+      {
+        "name": "bun test passes",
+        "pass": true,
+        "detail": "129 pass, 0 fail (new: router, pipe line format, and a real board-pipe process answering and reporting a change). cargo test: base64 round trip passes."
+      }
+    ]
+  },
+  "S-72": {
+    "at": "2026-12-19T11:40:54.258Z",
+    "running": false,
+    "results": [
+      {
+        "name": "No repo and no bun: install the app, add spill to the PATH, spill setup in an empty folder, open its board",
+        "pass": true,
+        "detail": "dist/Spill.zip unzipped into a scratch folder and run with its own HOME and PATH=/usr/bin:/bin:/usr/sbin:/sbin (no bun, no repo). First launch showed the 'Add the spill command to your PATH?' dialog. The app's link step (what the dialog's Add and Settings' Add to PATH run) put ~/.local/bin/spill there as a link into Spill.app (/usr/local/bin is not writable on this Mac), the linked spill runs, and Settings reports that path. An existing spill that is a file, not a link, is refused and left alone. spill setup in an empty folder created the board, and the installed app opened it with its bundled spill board-pipe."
+      },
+      {
+        "name": "A headless agent session there builds a small spec through spill",
+        "pass": true,
+        "detail": "Fresh headless Claude Code session (Sonnet), PATH with only the installed spill and claude: S-1 queued to done in 21 turns, 59 s, $0.38; greet.sh works. Every spill call accepted. Its two denials were outside spill (backgrounding spill wait with nohup, a heredoc writing a JSON file)."
+      },
+      {
+        "name": "bun test passes",
+        "pass": true,
+        "detail": "132 pass, 0 fail. cargo build passes."
+      }
+    ]
+  },
+  "S-74": {
+    "at": "2026-12-19T12:26:03.272Z",
+    "running": false,
+    "results": [
+      {
+        "name": "Claude Code, Codex CLI, Gemini CLI (where installed) and a custom command report available; a missing command reports not available with the error",
+        "pass": true,
+        "detail": "Claude Code (claude -p --model haiku) and Codex CLI (the one inside the ChatGPT app, codex exec) both tested available. Gemini CLI is not installed on this Mac, so it was not tried. A missing command reports 'not available: command not found: /no/such/agent'. Tests cover a prompt-as-argument agent, a prompt-on-stdin agent and one that exits with an error."
+      },
+      {
+        "name": "App-wide default and a different project default show correctly",
+        "pass": true,
+        "detail": "App default set to codex; a scratch project set to claude with spill agent default claude --project: inside the project the list stars claude, outside it the default is codex. A spec naming an agent wins over both (tested)."
+      },
+      {
+        "name": "Removing an agent keeps its cards",
+        "pass": true,
+        "detail": "Removing agents left the scratch project's cards in place; the agent list is separate from the board."
+      },
+      {
+        "name": "bun test passes",
+        "pass": true,
+        "detail": "136 pass, 0 fail."
+      }
+    ]
+  },
+  "S-75": {
+    "at": "2026-12-19T16:15:18.964Z",
+    "running": false,
+    "results": [
+      {
+        "name": "Claude Code as the default on a scratch board builds a small spec after Build, with no polling",
+        "pass": true,
+        "detail": "Run once per piece (claude -p --model haiku, prompt on stdin): after Build it set S-1 active, wrote hello.txt, recorded its check and files, set it done, replied and exited; state went working then idle. Session mode (claude -p --input-format stream-json ...): after Build of S-2 it built it to done and went idle with the process still open. No spill wait or other poller ran. Both runs spent long stretches (16 and 18 min) inside Claude Code: one hung on a heredoc outside its allowed tools, one stalled between two model calls; Spill handed the work in under 5 s both times."
+      },
+      {
+        "name": "Answer a question the agent asked: it continues at once",
+        "pass": true,
+        "detail": "Custom command agent: it asked Q-1 and the board showed waiting on you (S-2 on Q-1); after the answer it carried on to done in 4 s. With Claude Code in session mode, a follow-up message went to the same process (pid 1456) and was done in 16 s."
+      },
+      {
+        "name": "Stop the agent mid-build: it stops and the board shows it stopped",
+        "pass": true,
+        "detail": "POST /api/agent/stop on the board process during a slow build: the agent and the sleep it started were gone in about 100 ms; state idle, stopped. Stop when idle answers 'The agent is not working'."
+      },
+      {
+        "name": "The same Build works with a custom command agent",
+        "pass": true,
+        "detail": "A shell script agent built S-1 to done 4 s after Build, through spill run."
+      },
+      {
+        "name": "bun test passes",
+        "pass": true,
+        "detail": "147 pass, 0 fail."
+      }
+    ]
+  },
+  "S-76": {
+    "at": "2026-12-19T17:11:08.026Z",
+    "running": false,
+    "results": [
+      {
+        "name": "Connect two agents; the lead drafts a spec, assigns it to the other, and that agent builds it while the card shows its name",
+        "pass": true,
+        "detail": "Scratch board under spill run with three command agents (lead, codex, local). One user message: lead drafted S-2, gave it to codex (spill_assign) and replied. The user's Build on S-2 went to codex only, which set it active (card: 'codex building' with a codex pill) and built it to done. Agents were shell scripts, not model agents."
+      },
+      {
+        "name": "The main agent sees the connected agents and launches one on a task; the finding shows on the spec",
+        "pass": true,
+        "detail": "lead launched T-2 for local (spill_task) under S-2; Spill started local with the task; its result 'There are 2 cards' came back to lead's inbox and shows on S-2's sheet under Agent tasks and as a comment. spill_agents and the work prompt list the connected agents and what each is doing. 'local' was a command agent, not a local model."
+      },
+      {
+        "name": "Two agents each build a different spec at the same time, each card showing its agent",
+        "pass": true,
+        "detail": "S-3 given to codex and S-4 to local, both Built: both active at once, the panel showed two working blocks each with its own Stop, and both finished. One active spec per agent is enforced, and only the assigned agent can start a spec (tests)."
+      },
+      {
+        "name": "bun test passes",
+        "pass": true,
+        "detail": "134 pass, 0 fail."
+      }
+    ]
+  },
+  "S-67": {
+    "at": "2026-12-19T21:40:44.140Z",
+    "running": false,
+    "results": [
+      {
+        "name": "Open an empty folder: the centered chat shows; send a message and the agent drafts the board from it",
+        "pass": true,
+        "detail": "Scratch folder after spill setup, served through boardHandler and viewed in the browser: the corner button's message box shows centered (640px, larger text, attach and Enter to send), placeholder 'Describe the project, paste a README or drop in files', no 'Project brief' title. Sent a message; a command agent under spill run drafted SEC-1, S-1 and Q-1 from it and replied. spill_board says 'Blank board: waiting for the user's first message' before, and 'No cards yet: build the board from the user's first message' after. The agent was a shell script, not a model agent."
+      },
+      {
+        "name": "After sending, the message is the first thread on the corner button",
+        "pass": true,
+        "detail": "Right after sending, the box left the center; the message showed as a thread card above the corner button with Working, and the center read 'Claude is drafting the board from your message' (as drawn in ab-32). Once cards arrived the pinned thread cleared and the reply popped up by the button."
+      },
+      {
+        "name": "No 'project brief' text remains in the app, docs or tool replies, and the removed files are recorded on S-55",
+        "pass": true,
+        "detail": "grep finds no 'brief' in src, ui, README, SPILL.md or src-tauri (only the test that asserts it is gone, and old board history). /api/brief returns 404, /api/board has no brief fields, and no tool description mentions it (tested). Removed ui/brief-editor.ts, ui/brief-md.ts and test/brief-md.test.ts, recorded on S-55. This project's .spill/BRIEF.md and briefs/ are untouched."
+      },
+      {
+        "name": "bun test passes",
+        "pass": true,
+        "detail": "126 pass, 0 fail."
+      }
+    ]
+  },
+  "S-68": {
+    "at": "2026-12-19T21:55:24.343Z",
+    "running": false,
+    "results": [
+      {
+        "name": "The spec viewer's bottom has the expand button and no comment box; it opens the spec's window",
+        "pass": true,
+        "detail": "On a copy of this board in the browser: a spec's viewer ends in 'Discuss this spec, 10 messages' with the expand icon, no comment box and no design thumbnails; it opens the spec's centered window."
+      },
+      {
+        "name": "The canvas shows no question cards; a spec with an open question has the Question badge, and clicking it opens the window at the question",
+        "pass": true,
+        "detail": "Questions tied to a spec (blocking, delete or replace proposals, or answered into a decision the spec depends on) left the canvas; decisions stay, under their spec. Badges showed (S-63 Question, S-43 3 Questions, S-68 Question and Design); clicking the card or the Design badge opened the window scrolled to that question. 8 questions with no spec at all (about deleted specs, or never tied to one) stay on the canvas, since they have no timeline to live on."
+      },
+      {
+        "name": "In the window, answer a question on the timeline, approve a design from its 400px row, open Requirements from the right, see a change marked, then press Build from the header",
+        "pass": true,
+        "detail": "Approved a design sign-off from its row of 400px artboards (rendered, click opens full size), answered a question, opened Requirements (marked changed) which slid in from the right with 'Compare with v1' showing the diff, then pressed Build in the header: the spec went to queued. All on the scratch copy."
+      },
+      {
+        "name": "A discussion alone never moves the spec",
+        "pass": true,
+        "detail": "Sending messages from the composer left the spec discussing (browser and a test); messages reached the agent's inbox as comments on S-68."
+      },
+      {
+        "name": "Closing and reopening the window keeps the timeline; old comments and questions show in order",
+        "pass": true,
+        "detail": "The timeline is read from the whole log: S-68's old comments, Spill notes, Claude's changes and Q-65/Q-68/Q-71 show in their original order. Reopening returned to the same scroll position; a sent message scrolls to the bottom."
+      },
+      {
+        "name": "bun test passes",
+        "pass": true,
+        "detail": "128 pass, 0 fail."
       }
     ]
   }

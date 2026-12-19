@@ -730,5 +730,1629 @@
       }
     ],
     "quiet": true
+  },
+  "S-59": {
+    "at": "2026-12-11T21:53:19.453Z",
+    "items": [
+      {
+        "text": "Read the inbox cursor and tool dispatch code",
+        "done": true
+      },
+      {
+        "text": "Add Store.unread(): events past the cursor, not advancing it",
+        "done": true
+      },
+      {
+        "text": "Add src/wake.ts with wakeState() (off: waking is not built yet)",
+        "done": true
+      },
+      {
+        "text": "Add the summary line helper (5 events, then and n more)",
+        "done": true
+      },
+      {
+        "text": "Add spill wait to the CLI: poll until unread, print, exit 0",
+        "done": true
+      },
+      {
+        "text": "Ignore Claude's own events in spill wait",
+        "done": true
+      },
+      {
+        "text": "Add spill wait to the CLI usage text",
+        "done": true
+      },
+      {
+        "text": "spill_inbox: first line names the wake state",
+        "done": true
+      },
+      {
+        "text": "Add touchesSpec(tool, args) for spec replies",
+        "done": true
+      },
+      {
+        "text": "Append the reminder line to spec replies in the MCP dispatch",
+        "done": true
+      },
+      {
+        "text": "spill_batch: reminder once at the end",
+        "done": true
+      },
+      {
+        "text": "Keep spill_board, spill_focus, spill_reply, spill_logs, spill_inbox free of it",
+        "done": true
+      },
+      {
+        "text": "Update INSTRUCTIONS: start of session arms spill wait",
+        "done": true
+      },
+      {
+        "text": "Update INSTRUCTIONS: re-run spill wait each time it exits",
+        "done": true
+      },
+      {
+        "text": "Update SPILL.md: start of session and listener rule",
+        "done": true
+      },
+      {
+        "text": "Update SPILL.md: CLI list and tool table notes",
+        "done": true
+      },
+      {
+        "text": "Update README: CLI list",
+        "done": true
+      },
+      {
+        "text": "Test: unread() does not advance the cursor",
+        "done": true
+      },
+      {
+        "text": "Test: spill wait exits on an event after it starts",
+        "done": true
+      },
+      {
+        "text": "Test: spill wait exits at once on an unread event from before",
+        "done": true
+      },
+      {
+        "text": "Test: spill wait ignores Claude's events",
+        "done": true
+      },
+      {
+        "text": "Test: inbox first line names the wake state",
+        "done": true
+      },
+      {
+        "text": "Test: spec replies carry the reminder once",
+        "done": true
+      },
+      {
+        "text": "Test: batch carries it once",
+        "done": true
+      },
+      {
+        "text": "Test: spill_board has no reminder",
+        "done": true
+      },
+      {
+        "text": "Fix the existing tests the inbox line changes",
+        "done": true
+      },
+      {
+        "text": "Run bun test",
+        "done": true
+      },
+      {
+        "text": "Run spill wait by hand against a board copy",
+        "done": true
+      },
+      {
+        "text": "Live: fresh headless session arms spill wait by itself",
+        "done": true
+      },
+      {
+        "text": "Record checks and files",
+        "done": true
+      }
+    ],
+    "quiet": true
+  },
+  "S-60": {
+    "at": "2026-12-11T21:59:47.577Z",
+    "items": [
+      {
+        "text": "Read the bridge relay code for the address and flags",
+        "done": true
+      },
+      {
+        "text": "Find how the app shows notices",
+        "done": true
+      },
+      {
+        "text": "wakeState: read session ids and binary from the environment",
+        "done": true
+      },
+      {
+        "text": "wakeState: read CLAUDE_CODE_OAUTH_TOKEN from the install's .env, mode 600",
+        "done": true
+      },
+      {
+        "text": "wakeState: off with a reason when anything is missing or a wake failed",
+        "done": true
+      },
+      {
+        "text": "Find the session's socket in ~/.claude/sessions by host session id",
+        "done": true
+      },
+      {
+        "text": "Find the desktop binary: the session's, else the newest installed",
+        "done": true
+      },
+      {
+        "text": "Build the wake message: ids, actions, titles only, fenced",
+        "done": true
+      },
+      {
+        "text": "Build the relay prompt and command",
+        "done": true
+      },
+      {
+        "text": "Strip ANTHROPIC_* and CLAUDE_CODE_* from the relay environment, add the token",
+        "done": true
+      },
+      {
+        "text": "Waker: gather 3 s after the first unread event",
+        "done": true
+      },
+      {
+        "text": "Waker: one relay in flight; covered events never cause another",
+        "done": true
+      },
+      {
+        "text": "Waker: delivered when the inbox cursor passes the covered events",
+        "done": true
+      },
+      {
+        "text": "Waker: retries at 30 s, 2 min, 10 min",
+        "done": true
+      },
+      {
+        "text": "Waker: read the relay result; a plain failure or wrong target counts as failed",
+        "done": true
+      },
+      {
+        "text": "Waker: on failure, log it, turn waking off, notify the app once",
+        "done": true
+      },
+      {
+        "text": "Start the waker in spill mcp; stop it when stdin closes",
+        "done": true
+      },
+      {
+        "text": "App notice for a failed wake",
+        "done": true
+      },
+      {
+        "text": "Update INSTRUCTIONS and SPILL.md for the wake line",
+        "done": true
+      },
+      {
+        "text": "Test: Build press starts one relay after the gather",
+        "done": true
+      },
+      {
+        "text": "Test: three answers in a burst make one relay with three lines",
+        "done": true
+      },
+      {
+        "text": "Test: retries, then failover to spill wait",
+        "done": true
+      },
+      {
+        "text": "Test: a spill_inbox stops retries; nothing doubled",
+        "done": true
+      },
+      {
+        "text": "Test: no token means off with the reason",
+        "done": true
+      },
+      {
+        "text": "Test: no card text or token in the message",
+        "done": true
+      },
+      {
+        "text": "Fix S-59 tests for the new off reason",
+        "done": true
+      },
+      {
+        "text": "Run bun test",
+        "done": true
+      },
+      {
+        "text": "Live: relay wakes a throwaway session on a board copy",
+        "done": true
+      },
+      {
+        "text": "Live: idle session woken by a Build press, starts the build",
+        "done": false
+      },
+      {
+        "text": "Live: auto-mode session woken or hold reported",
+        "done": false
+      },
+      {
+        "text": "Record checks and files",
+        "done": true
+      }
+    ],
+    "quiet": true
+  },
+  "S-61": {
+    "at": "2026-12-11T22:00:56.583Z",
+    "items": [
+      {
+        "text": "Read spill_draft_spec and its callers",
+        "done": true
+      },
+      {
+        "text": "Add the required checked argument to the schema",
+        "done": true
+      },
+      {
+        "text": "Refuse a draft without checked, naming the rule",
+        "done": true
+      },
+      {
+        "text": "Keep checked as the card's first comment",
+        "done": true
+      },
+      {
+        "text": "Write the word list: lowercase words of 4+ letters minus common words",
+        "done": true
+      },
+      {
+        "text": "Score other specs by shared words",
+        "done": true
+      },
+      {
+        "text": "List up to 3 above a minimum overlap in the reply",
+        "done": true
+      },
+      {
+        "text": "Add the update-instead line to the reply",
+        "done": true
+      },
+      {
+        "text": "Update the tool description",
+        "done": true
+      },
+      {
+        "text": "INSTRUCTIONS: the before-drafting rule",
+        "done": true
+      },
+      {
+        "text": "SPILL.md: the before-drafting rule and the argument",
+        "done": true
+      },
+      {
+        "text": "Update existing tests that draft through the tool",
+        "done": true
+      },
+      {
+        "text": "Test: refused without checked",
+        "done": true
+      },
+      {
+        "text": "Test: checked text is the first comment",
+        "done": true
+      },
+      {
+        "text": "Test: a matching spec is listed",
+        "done": true
+      },
+      {
+        "text": "Test: an unrelated draft lists none",
+        "done": true
+      },
+      {
+        "text": "Test: batch refuses a draft without checked before running",
+        "done": true
+      },
+      {
+        "text": "Run bun test",
+        "done": true
+      },
+      {
+        "text": "Record checks and files",
+        "done": true
+      }
+    ],
+    "quiet": true
+  },
+  "S-55": {
+    "at": "2026-12-12T21:47:04.407Z",
+    "items": [
+      {
+        "text": "Read the spec diff view, the brief window and the brief store",
+        "done": true
+      },
+      {
+        "text": "Store: list brief versions from briefs/ and BRIEF.md, oldest first",
+        "done": true
+      },
+      {
+        "text": "Store: when each version was sent",
+        "done": true
+      },
+      {
+        "text": "Board: inbox line names v1 for a first brief",
+        "done": true
+      },
+      {
+        "text": "Board: inbox line names v2 from v1 for a changed brief",
+        "done": true
+      },
+      {
+        "text": "Server: send the earlier versions with the board",
+        "done": true
+      },
+      {
+        "text": "UI: version tag in the brief header",
+        "done": true
+      },
+      {
+        "text": "UI: no tag for a brief never sent",
+        "done": true
+      },
+      {
+        "text": "UI: Compared with row with two or more versions",
+        "done": true
+      },
+      {
+        "text": "UI: version menu labels",
+        "done": true
+      },
+      {
+        "text": "UI: +n, -n and ~n counts",
+        "done": true
+      },
+      {
+        "text": "UI: share the spec diff's line rendering",
+        "done": true
+      },
+      {
+        "text": "UI: read-only diff in place of the editor",
+        "done": true
+      },
+      {
+        "text": "UI: added and removed files under the diff",
+        "done": true
+      },
+      {
+        "text": "UI: hide plus and disable Send while a diff shows",
+        "done": true
+      },
+      {
+        "text": "UI: keep the draft and caret when going back",
+        "done": true
+      },
+      {
+        "text": "UI: reopening starts on the editor",
+        "done": true
+      },
+      {
+        "text": "CSS from the approved design",
+        "done": true
+      },
+      {
+        "text": "MCP instructions and SPILL.md: the new inbox wording",
+        "done": true
+      },
+      {
+        "text": "Test: versions in order, existing briefs/ files included",
+        "done": true
+      },
+      {
+        "text": "Test: inbox wording for v1 and v2",
+        "done": true
+      },
+      {
+        "text": "Test: a numbered item added at the top is the only change",
+        "done": true
+      },
+      {
+        "text": "Run bun test",
+        "done": true
+      },
+      {
+        "text": "Scratch board: send v1, edit, send v2",
+        "done": true
+      },
+      {
+        "text": "Browser: tag, row, counts and word marks",
+        "done": true
+      },
+      {
+        "text": "Browser: files with + and -",
+        "done": true
+      },
+      {
+        "text": "Browser: draft and caret back after the diff",
+        "done": true
+      },
+      {
+        "text": "Browser: dark mode",
+        "done": true
+      },
+      {
+        "text": "WebKit: the same view",
+        "done": true
+      },
+      {
+        "text": "Record checks and files",
+        "done": true
+      }
+    ]
+  },
+  "S-62": {
+    "at": "2026-12-12T21:50:55.362Z",
+    "items": [
+      {
+        "text": "Read the waker, CLI and MCP server",
+        "done": true
+      },
+      {
+        "text": "Setup: config.json named after the folder",
+        "done": true
+      },
+      {
+        "text": "Setup: SPILL.md",
+        "done": true
+      },
+      {
+        "text": "Setup: merge .mcp.json",
+        "done": true
+      },
+      {
+        "text": "Setup: pointer in CLAUDE.md or AGENTS.md",
+        "done": true
+      },
+      {
+        "text": "Setup: second run changes nothing",
+        "done": true
+      },
+      {
+        "text": "Setup: open the app",
+        "done": true
+      },
+      {
+        "text": "Background waker for the calling session",
+        "done": true
+      },
+      {
+        "text": "Waker ends with the session's process",
+        "done": true
+      },
+      {
+        "text": "Waker hands over to the MCP server",
+        "done": true
+      },
+      {
+        "text": "Setup output: the agent's next instructions",
+        "done": true
+      },
+      {
+        "text": "spill call with a JSON argument",
+        "done": true
+      },
+      {
+        "text": "spill call from stdin",
+        "done": true
+      },
+      {
+        "text": "spill call lists the tools",
+        "done": true
+      },
+      {
+        "text": "Wake message names both ways to read the inbox",
+        "done": true
+      },
+      {
+        "text": "Right first inbox line through spill call",
+        "done": true
+      },
+      {
+        "text": "spill_section tool",
+        "done": true
+      },
+      {
+        "text": "README Setup section",
+        "done": true
+      },
+      {
+        "text": "MCP instructions and SPILL.md",
+        "done": true
+      },
+      {
+        "text": "Test: setup files, merge and second run",
+        "done": true
+      },
+      {
+        "text": "Test: waker exit and handover",
+        "done": true
+      },
+      {
+        "text": "Test: spill call",
+        "done": true
+      },
+      {
+        "text": "Test: spill_section",
+        "done": true
+      },
+      {
+        "text": "Run bun test",
+        "done": true
+      },
+      {
+        "text": "Run setup by hand in an empty folder",
+        "done": true
+      },
+      {
+        "text": "Live: wake this session from a setup waker",
+        "done": true
+      },
+      {
+        "text": "Record checks and files",
+        "done": true
+      }
+    ]
+  },
+  "S-36": {
+    "at": "2026-12-19T09:47:24.978Z",
+    "items": [
+      {
+        "text": "Read how the app spawns board servers",
+        "done": true
+      },
+      {
+        "text": "Spawn each board server in its own process group",
+        "done": true
+      },
+      {
+        "text": "Build the app",
+        "done": true
+      },
+      {
+        "text": "Start a test app from a shell in its own process group",
+        "done": true
+      },
+      {
+        "text": "Stop that group and check the servers survive",
+        "done": true
+      },
+      {
+        "text": "Check windows still close and stop their servers",
+        "done": true
+      },
+      {
+        "text": "Record checks and files",
+        "done": true
+      }
+    ]
+  },
+  "S-65": {
+    "at": "2026-12-19T10:38:32.695Z",
+    "items": [
+      {
+        "text": "Check which agents are installed (claude, codex, gemini) and their versions",
+        "done": true
+      },
+      {
+        "text": "Read how each agent is configured for MCP servers",
+        "done": true
+      },
+      {
+        "text": "Read how each agent runs shell commands and what it needs approved",
+        "done": true
+      },
+      {
+        "text": "Read how each agent reads and writes files",
+        "done": true
+      },
+      {
+        "text": "List what today's MCP server gives an agent that the CLI does not",
+        "done": true
+      },
+      {
+        "text": "Make a scratch board with one small spec for the trial runs",
+        "done": true
+      },
+      {
+        "text": "Trial (a) MCP with Claude Code: one build cycle, time and turns",
+        "done": true
+      },
+      {
+        "text": "Trial (b) CLI only with Claude Code: one build cycle, time and turns",
+        "done": true
+      },
+      {
+        "text": "Trial (c) files only with Claude Code: prototype the file layout by hand",
+        "done": true
+      },
+      {
+        "text": "Trial (c): what happens to an invalid write",
+        "done": true
+      },
+      {
+        "text": "Trial with Codex CLI where installed",
+        "done": true
+      },
+      {
+        "text": "Trial with Gemini CLI where installed",
+        "done": true
+      },
+      {
+        "text": "Write the failure modes for each way",
+        "done": true
+      },
+      {
+        "text": "Write the instructions each way needs",
+        "done": true
+      },
+      {
+        "text": "Record the findings on S-65",
+        "done": true
+      },
+      {
+        "text": "Ask the decision question with a recommendation",
+        "done": true
+      }
+    ]
+  },
+  "S-70": {
+    "at": "2026-12-19T10:57:28.013Z",
+    "items": [
+      {
+        "text": "Read cli.ts, setup.ts, mcp.ts and the tool definitions",
+        "done": true
+      },
+      {
+        "text": "Compare the MCP instructions with SPILL.md and list what is missing",
+        "done": true
+      },
+      {
+        "text": "Create src/call.ts with runTool taken from the MCP handler",
+        "done": true
+      },
+      {
+        "text": "Check required arguments in runTool with a clear message",
+        "done": true
+      },
+      {
+        "text": "Flag parsing: --key value and --key=value",
+        "done": true
+      },
+      {
+        "text": "Flag parsing: kebab-case names map to the schema's names",
+        "done": true
+      },
+      {
+        "text": "Flag parsing: numbers and booleans by schema type",
+        "done": true
+      },
+      {
+        "text": "Flag parsing: arrays as repeated flags or comma lists",
+        "done": true
+      },
+      {
+        "text": "Flag parsing: objects and object arrays as JSON",
+        "done": true
+      },
+      {
+        "text": "Flag parsing: unknown flags fail with the valid list",
+        "done": true
+      },
+      {
+        "text": "Keep JSON as the last argument and - for stdin",
+        "done": true
+      },
+      {
+        "text": "Images saved as PNG with the path printed",
+        "done": true
+      },
+      {
+        "text": "spill help lists tools",
+        "done": true
+      },
+      {
+        "text": "spill help TOOL prints arguments, types and required",
+        "done": true
+      },
+      {
+        "text": "spill call TOOL --help prints the same",
+        "done": true
+      },
+      {
+        "text": "Errors on stderr with a non-zero exit",
+        "done": true
+      },
+      {
+        "text": "spill_inbox through the CLI starts the background waker",
+        "done": true
+      },
+      {
+        "text": "Point setup.ts callTool at call.ts",
+        "done": true
+      },
+      {
+        "text": "setup stops writing the MCP entry",
+        "done": true
+      },
+      {
+        "text": "setup removes an old spill MCP entry and keeps others",
+        "done": true
+      },
+      {
+        "text": "Rewrite setupNext for the CLI",
+        "done": true
+      },
+      {
+        "text": "Remove the mcp command and its import from cli.ts",
+        "done": true
+      },
+      {
+        "text": "Update cli usage lines",
+        "done": true
+      },
+      {
+        "text": "Delete src/mcp.ts",
+        "done": true
+      },
+      {
+        "text": "Waker: drop the MCP owner and takeover",
+        "done": true
+      },
+      {
+        "text": "Log source renamed from mcp to agent",
+        "done": true
+      },
+      {
+        "text": "Tool descriptions and comments: no MCP server mentions",
+        "done": true
+      },
+      {
+        "text": "Move the instructions agents still need into SPILL.md",
+        "done": true
+      },
+      {
+        "text": "SPILL.md: how agents call spill, with examples",
+        "done": true
+      },
+      {
+        "text": "SPILL.md: allow rules for Claude Code, Codex and Gemini",
+        "done": true
+      },
+      {
+        "text": "README: setup and agent sections for the CLI",
+        "done": true
+      },
+      {
+        "text": "README: remove the MCP tool table wording",
+        "done": true
+      },
+      {
+        "text": "Tests: replace MCP handler tests with runTool tests",
+        "done": true
+      },
+      {
+        "text": "Tests: flag parsing",
+        "done": true
+      },
+      {
+        "text": "Tests: help output",
+        "done": true
+      },
+      {
+        "text": "Tests: required argument errors",
+        "done": true
+      },
+      {
+        "text": "Tests: setup removes the old MCP entry",
+        "done": true
+      },
+      {
+        "text": "Tests: S-62 waker tests without the MCP takeover",
+        "done": true
+      },
+      {
+        "text": "Run bun test and fix failures",
+        "done": true
+      },
+      {
+        "text": "Grep src and test for MCP references",
+        "done": true
+      },
+      {
+        "text": "Check: design draw and screenshot through spill on a scratch board",
+        "done": true
+      },
+      {
+        "text": "Check: setup on a project with an old MCP entry",
+        "done": true
+      },
+      {
+        "text": "Check: fresh headless Claude Code session builds a spec through spill",
+        "done": true
+      },
+      {
+        "text": "Record files, checks and finish",
+        "done": false
+      }
+    ],
+    "quiet": true
+  },
+  "S-71": {
+    "at": "2026-12-19T11:15:29.773Z",
+    "items": [
+      {
+        "text": "Read server.ts, the UI's HTTP calls and the app's window code",
+        "done": true
+      },
+      {
+        "text": "server.ts: a router that matches paths, params and methods without Bun.serve",
+        "done": true
+      },
+      {
+        "text": "server.ts: boardHandler(store) returns a Request to Response function",
+        "done": true
+      },
+      {
+        "text": "server.ts: change events from the file watcher as a callback",
+        "done": true
+      },
+      {
+        "text": "server.ts: remove startServer and the SSE stream",
+        "done": true
+      },
+      {
+        "text": "New src/pipe.ts: requests in as JSON lines on stdin, responses out on stdout",
+        "done": true
+      },
+      {
+        "text": "pipe.ts: bodies as base64 both ways",
+        "done": true
+      },
+      {
+        "text": "pipe.ts: change events written as their own lines",
+        "done": true
+      },
+      {
+        "text": "pipe.ts: exit when stdin closes",
+        "done": true
+      },
+      {
+        "text": "cli.ts: hidden board command runs the pipe",
+        "done": true
+      },
+      {
+        "text": "cli.ts: remove spill serve and the app's port argument",
+        "done": true
+      },
+      {
+        "text": "Test: the router answers board, card actions and 404",
+        "done": true
+      },
+      {
+        "text": "Test: the pipe answers a request and reports a change",
+        "done": true
+      },
+      {
+        "text": "Update the server tests to use the handler",
+        "done": true
+      },
+      {
+        "text": "Rust: board process per project with piped stdin and stdout",
+        "done": true
+      },
+      {
+        "text": "Rust: reader thread routes responses by id and emits change events",
+        "done": true
+      },
+      {
+        "text": "Rust: spill:// protocol forwards each request to the window's board",
+        "done": true
+      },
+      {
+        "text": "Rust: design windows use their project's board",
+        "done": true
+      },
+      {
+        "text": "Rust: windows load spill://localhost/?app=1",
+        "done": true
+      },
+      {
+        "text": "Rust: remove ports, pick_port and the TCP wait",
+        "done": true
+      },
+      {
+        "text": "Rust: restart a board process that exits while its window is open",
+        "done": true
+      },
+      {
+        "text": "Rust: tell the window when the board goes down and comes back",
+        "done": true
+      },
+      {
+        "text": "Rust: allow the window to listen for events (capability)",
+        "done": true
+      },
+      {
+        "text": "UI: listen for board changes from the app instead of EventSource",
+        "done": true
+      },
+      {
+        "text": "UI: Reconnecting state while the board is down",
+        "done": true
+      },
+      {
+        "text": "UI: remove the HTTP-only paths",
+        "done": true
+      },
+      {
+        "text": "cargo build",
+        "done": true
+      },
+      {
+        "text": "bun test",
+        "done": true
+      },
+      {
+        "text": "Scratch board in a test app instance (separate HOME)",
+        "done": true
+      },
+      {
+        "text": "Check: lsof shows no listening port from Spill",
+        "done": true
+      },
+      {
+        "text": "Check: a spill call change shows in the window within a second",
+        "done": true
+      },
+      {
+        "text": "Check: kill the board process; the window reconnects",
+        "done": true
+      },
+      {
+        "text": "Check: answer, Build, upload and design review work",
+        "done": true
+      },
+      {
+        "text": "Docs: README and SPILL.md without spill serve",
+        "done": true
+      },
+      {
+        "text": "Record files, checks and finish",
+        "done": true
+      }
+    ]
+  },
+  "S-74": {
+    "at": "2026-12-19T12:26:03.270Z",
+    "items": [
+      {
+        "text": "Read card, config and CLI code",
+        "done": true
+      },
+      {
+        "text": "src/agents.ts: read and write ~/.spill/agents.json",
+        "done": true
+      },
+      {
+        "text": "agents.ts: add and remove (cards untouched)",
+        "done": true
+      },
+      {
+        "text": "agents.ts: test an agent: run once, available or the error",
+        "done": true
+      },
+      {
+        "text": "agents.ts: default app-wide and per project",
+        "done": true
+      },
+      {
+        "text": "agents.ts: agentFor(spec) resolution",
+        "done": true
+      },
+      {
+        "text": "store.ts: optional agent field on cards",
+        "done": true
+      },
+      {
+        "text": "cli.ts: spill agent add/remove/test/list/default",
+        "done": true
+      },
+      {
+        "text": "cli.ts: spill agent works outside a project",
+        "done": true
+      },
+      {
+        "text": "server.ts: /api/agents for the app",
+        "done": true
+      },
+      {
+        "text": "Tests: add, remove, list, default, project default, agentFor",
+        "done": true
+      },
+      {
+        "text": "Tests: test reports available and not available",
+        "done": true
+      },
+      {
+        "text": "bun test",
+        "done": true
+      },
+      {
+        "text": "Check: real agents with spill agent test",
+        "done": true
+      },
+      {
+        "text": "Check: defaults on a scratch project",
+        "done": true
+      },
+      {
+        "text": "Docs: README and SPILL.md",
+        "done": true
+      },
+      {
+        "text": "Record files, checks and finish",
+        "done": true
+      }
+    ],
+    "quiet": true
+  },
+  "S-75": {
+    "at": "2026-12-19T17:03:09.891Z",
+    "items": [
+      {
+        "text": "Read the pipe, waker and summary panel code",
+        "done": true
+      },
+      {
+        "text": "agents.ts: --session flag marks an agent that stays open",
+        "done": true
+      },
+      {
+        "text": "run.ts: prompt from unread user events",
+        "done": true
+      },
+      {
+        "text": "run.ts: state file .spill/agent.json",
+        "done": true
+      },
+      {
+        "text": "run.ts: one run per piece of work (prompt as argument or stdin)",
+        "done": true
+      },
+      {
+        "text": "run.ts: long-running session (stream-json messages, turn ends on result)",
+        "done": true
+      },
+      {
+        "text": "run.ts: gather clicks for 3 s, queue actions while working",
+        "done": true
+      },
+      {
+        "text": "run.ts: waiting on you, idle and failed after a turn",
+        "done": true
+      },
+      {
+        "text": "run.ts: Stop",
+        "done": true
+      },
+      {
+        "text": "run.ts: no rerun loop when the agent did not read its inbox",
+        "done": true
+      },
+      {
+        "text": "pipe.ts: start the runner in board-pipe",
+        "done": true
+      },
+      {
+        "text": "cli.ts: spill run (the runner without the app)",
+        "done": true
+      },
+      {
+        "text": "server.ts: agent state in /api/board, POST /api/agent/stop",
+        "done": true
+      },
+      {
+        "text": "wake.ts: the waker stands down when an agent is connected",
+        "done": true
+      },
+      {
+        "text": "ui: agent block in the summary panel, per the design",
+        "done": true
+      },
+      {
+        "text": "ui: Stop button",
+        "done": true
+      },
+      {
+        "text": "css for the agent block",
+        "done": true
+      },
+      {
+        "text": "Tests: prompt, state, one-run mode",
+        "done": true
+      },
+      {
+        "text": "Tests: session mode with a fake stream-json agent",
+        "done": true
+      },
+      {
+        "text": "Tests: stop, failure, no rerun loop",
+        "done": true
+      },
+      {
+        "text": "bun test",
+        "done": true
+      },
+      {
+        "text": "SPILL.md: Spill gives you your work",
+        "done": true
+      },
+      {
+        "text": "README: spill run, --session",
+        "done": true
+      },
+      {
+        "text": "Check: Claude Code builds a spec after Build on a scratch board",
+        "done": true
+      },
+      {
+        "text": "Check: answer a question, it continues",
+        "done": true
+      },
+      {
+        "text": "Check: Stop mid-build",
+        "done": true
+      },
+      {
+        "text": "Check: a custom command agent",
+        "done": true
+      },
+      {
+        "text": "Check: the panel in a test app",
+        "done": true
+      },
+      {
+        "text": "Propose replacing S-59, S-60, S-62",
+        "done": true
+      },
+      {
+        "text": "Record files, checks and finish",
+        "done": true
+      }
+    ],
+    "quiet": true
+  },
+  "S-76": {
+    "at": "2026-12-19T17:11:08.025Z",
+    "items": [
+      {
+        "text": "Read events, active limit and inbox code",
+        "done": true
+      },
+      {
+        "text": "store: events record which agent acted (SPILL_AGENT)",
+        "done": true
+      },
+      {
+        "text": "store: one inbox cursor per agent",
+        "done": true
+      },
+      {
+        "text": "store: an agent's inbox skips specs assigned to others, includes work addressed to it",
+        "done": true
+      },
+      {
+        "text": "board: setting a spec active records its builder",
+        "done": true
+      },
+      {
+        "text": "board: one active spec per agent",
+        "done": true
+      },
+      {
+        "text": "board: spill_assign hands a spec to another agent",
+        "done": true
+      },
+      {
+        "text": "store: tasks file",
+        "done": true
+      },
+      {
+        "text": "board: spill_task launches a sub-agent task under a spec",
+        "done": true
+      },
+      {
+        "text": "board: spill_task_done reports the result to the lead",
+        "done": true
+      },
+      {
+        "text": "tools: spill_assign, spill_task, spill_task_done, spill_agents",
+        "done": true
+      },
+      {
+        "text": "run.ts: status per agent",
+        "done": true
+      },
+      {
+        "text": "run.ts: route each piece of work to its agent",
+        "done": true
+      },
+      {
+        "text": "run.ts: several agents work at once",
+        "done": true
+      },
+      {
+        "text": "run.ts: task prompts",
+        "done": true
+      },
+      {
+        "text": "run.ts: the prompt lists the available agents",
+        "done": true
+      },
+      {
+        "text": "server: agents' states and tasks in /api/board; Stop per agent",
+        "done": true
+      },
+      {
+        "text": "ui: one block per working agent",
+        "done": true
+      },
+      {
+        "text": "ui: agent pill on cards",
+        "done": true
+      },
+      {
+        "text": "ui: drafted by and assigned by",
+        "done": true
+      },
+      {
+        "text": "ui: Agent tasks on the spec sheet",
+        "done": true
+      },
+      {
+        "text": "css",
+        "done": true
+      },
+      {
+        "text": "Tests: per-agent inbox and active limit",
+        "done": true
+      },
+      {
+        "text": "Tests: assign and tasks",
+        "done": true
+      },
+      {
+        "text": "Tests: runner routes to two agents",
+        "done": true
+      },
+      {
+        "text": "bun test",
+        "done": true
+      },
+      {
+        "text": "SPILL.md: several agents, assign and tasks",
+        "done": true
+      },
+      {
+        "text": "Check: lead assigns a spec, the other builds it",
+        "done": true
+      },
+      {
+        "text": "Check: a sub-agent investigates; the finding shows on the spec",
+        "done": true
+      },
+      {
+        "text": "Check: two agents build two specs at once",
+        "done": true
+      },
+      {
+        "text": "Check: the UI in a browser",
+        "done": true
+      },
+      {
+        "text": "Record files, checks and finish",
+        "done": false
+      }
+    ],
+    "quiet": true
+  },
+  "S-67": {
+    "at": "2026-12-19T21:40:44.139Z",
+    "items": [
+      {
+        "text": "Board: blank means no cards and no messages",
+        "done": true
+      },
+      {
+        "text": "Board: remove sendBrief",
+        "done": true
+      },
+      {
+        "text": "Store: remove brief, versions and draft",
+        "done": true
+      },
+      {
+        "text": "Server: remove brief endpoints and fields",
+        "done": true
+      },
+      {
+        "text": "Tools: blank board and empty board wording",
+        "done": true
+      },
+      {
+        "text": "Tools: inbox description without the brief",
+        "done": true
+      },
+      {
+        "text": "Setup: next steps wording",
+        "done": true
+      },
+      {
+        "text": "UI: blank board shows the centered message box",
+        "done": true
+      },
+      {
+        "text": "UI: corner button hidden only while blank",
+        "done": true
+      },
+      {
+        "text": "UI: style the centered box per the design",
+        "done": true
+      },
+      {
+        "text": "UI: after sending, the box moves to the corner with the thread",
+        "done": true
+      },
+      {
+        "text": "UI: remove the brief modal code",
+        "done": true
+      },
+      {
+        "text": "UI: remove the project menu item",
+        "done": true
+      },
+      {
+        "text": "UI: remove brief CSS",
+        "done": true
+      },
+      {
+        "text": "Delete ui/brief-editor.ts, ui/brief-md.ts and its test",
+        "done": true
+      },
+      {
+        "text": "Tests: remove brief tests",
+        "done": true
+      },
+      {
+        "text": "Tests: blank board and first message tests",
+        "done": true
+      },
+      {
+        "text": "Run bun test",
+        "done": true
+      },
+      {
+        "text": "SPILL.md: first message instead of the brief",
+        "done": true
+      },
+      {
+        "text": "README: remove brief text",
+        "done": true
+      },
+      {
+        "text": "Remaining brief text in tool replies and instructions",
+        "done": true
+      },
+      {
+        "text": "Grep for leftover brief text",
+        "done": true
+      },
+      {
+        "text": "Check: open an empty folder, centered chat shows",
+        "done": true
+      },
+      {
+        "text": "Check: send a message, it becomes the first thread",
+        "done": true
+      },
+      {
+        "text": "Check: agent drafts the board from it",
+        "done": true
+      },
+      {
+        "text": "Record removed files on S-55",
+        "done": true
+      },
+      {
+        "text": "Record files, checks and finish",
+        "done": true
+      }
+    ],
+    "quiet": true
+  },
+  "S-68": {
+    "at": "2026-12-19T21:55:24.342Z",
+    "items": [
+      {
+        "text": "Server: discussion endpoint (comments, questions, changes, designs)",
+        "done": true
+      },
+      {
+        "text": "UI: discussion state, open and close",
+        "done": true
+      },
+      {
+        "text": "UI: window header with id, title, version, status",
+        "done": true
+      },
+      {
+        "text": "UI: parts buttons with changed markers",
+        "done": true
+      },
+      {
+        "text": "UI: part panel slides in from the right, with compare",
+        "done": true
+      },
+      {
+        "text": "UI: Reject and Build in the header",
+        "done": true
+      },
+      {
+        "text": "UI: timeline comments (yours right, agent left)",
+        "done": true
+      },
+      {
+        "text": "UI: timeline change notes with Show",
+        "done": true
+      },
+      {
+        "text": "UI: timeline questions with answer controls",
+        "done": true
+      },
+      {
+        "text": "UI: answered questions show their answer and decision",
+        "done": true
+      },
+      {
+        "text": "UI: design sign-off with 400px artboard row",
+        "done": true
+      },
+      {
+        "text": "UI: designs row when there is no sign-off question",
+        "done": true
+      },
+      {
+        "text": "UI: composer sends to the spec (update request on done)",
+        "done": true
+      },
+      {
+        "text": "UI: reopen keeps the timeline and scroll position",
+        "done": true
+      },
+      {
+        "text": "UI: sheet foot becomes the Discuss button",
+        "done": true
+      },
+      {
+        "text": "UI: sheet drops the design thumbnails",
+        "done": true
+      },
+      {
+        "text": "Canvas: hide questions that block a spec",
+        "done": true
+      },
+      {
+        "text": "Canvas: decisions sit under the spec instead",
+        "done": true
+      },
+      {
+        "text": "Canvas: Question and Design badges on spec cards",
+        "done": true
+      },
+      {
+        "text": "Canvas: a badged card opens the window at the item",
+        "done": true
+      },
+      {
+        "text": "Spotlight and gate links open the window at the question",
+        "done": true
+      },
+      {
+        "text": "CSS for the window, timeline, panel and badges",
+        "done": true
+      },
+      {
+        "text": "Tool and SPILL.md: comments are the spec discussion",
+        "done": true
+      },
+      {
+        "text": "Tests: discussion endpoint and no status change",
+        "done": true
+      },
+      {
+        "text": "Run bun test",
+        "done": true
+      },
+      {
+        "text": "Check in the browser on a scratch board",
+        "done": true
+      },
+      {
+        "text": "Record files, checks and finish",
+        "done": true
+      }
+    ],
+    "quiet": true
+  },
+  "S-69": {
+    "at": "2026-12-19T22:26:39.874Z",
+    "items": [
+      {
+        "text": "Commit the built work",
+        "done": false
+      },
+      {
+        "text": "Release 0.0.1 with scripts/release.sh",
+        "done": false
+      },
+      {
+        "text": "Download 0.0.1 from GitHub and install it in a test HOME",
+        "done": false
+      },
+      {
+        "text": "Check S-70: agents reach Spill through spill call",
+        "done": false
+      },
+      {
+        "text": "Check S-71: the app talks to the board with no port",
+        "done": false
+      },
+      {
+        "text": "Check S-72: installed spill works without the repo",
+        "done": false
+      },
+      {
+        "text": "Check S-74 to S-76: agents connect, run and share a board",
+        "done": false
+      },
+      {
+        "text": "Check S-67: a blank board opens on the chat",
+        "done": false
+      },
+      {
+        "text": "Check S-68: the discussion window",
+        "done": false
+      },
+      {
+        "text": "Fix what fails",
+        "done": false
+      },
+      {
+        "text": "Release 0.0.2 with the fixes",
+        "done": false
+      },
+      {
+        "text": "Check updating from 0.0.1 to 0.0.2",
+        "done": false
+      },
+      {
+        "text": "Record files, checks and finish",
+        "done": false
+      }
+    ]
   }
 }

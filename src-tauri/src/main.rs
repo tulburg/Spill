@@ -1,20 +1,23 @@
 // The Spill app (S-36, D-22): one process holds a window per project. Each window shows its
-// project's board, served by `spill serve` (bun), which the app starts on a free port and stops
-// when the window closes. `spill app` hands its folder to a running app over a Unix socket, or
+// project's board, run by `spill board-pipe` (bun), which the app starts when the window opens and
+// stops when it closes. S-71: nothing listens on a port; windows load spill://localhost/ and the
+// app passes their requests to the board over its stdin and stdout (board.rs). `spill app` hands its folder to a running app over a Unix socket, or
 // starts the app with the folder in SPILL_OPEN. Recent projects live in ~/.spill/recent, the
 // windows to resume on the next launch in ~/.spill/session.
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+mod board;
+use board::{Board, Event};
 
 const RECENT_SHOWN: usize = 10;
 
@@ -22,8 +25,7 @@ struct Project {
     label: String,
     root: PathBuf,
     name: String,
-    port: u16,
-    server: Child,
+    board: Arc<Board>,
 }
 
 // S-45: a spec's design viewer in a window of its own, tied to its project's window.
@@ -146,25 +148,25 @@ fn read_session() -> (Vec<PathBuf>, Option<PathBuf>) {
 
 // Launch (S-36 reqs 9-11): open the project asked for, if any, and the saved windows, then bring
 // the right one forward. With neither, open the most recent project, or ask for a folder.
-fn restore(app: &AppHandle, asked: Option<(PathBuf, Option<u16>)>) {
+fn restore(app: &AppHandle, asked: Option<PathBuf>) {
     let (saved, saved_front) = read_session();
-    let asked_root = asked.as_ref().and_then(|(d, _)| find_root(d));
+    let asked_root = asked.as_ref().and_then(|d| find_root(d));
     if asked.is_none() && saved.is_empty() {
         match read_recent().into_iter().map(|(_, p)| p).find(|p| p.join(".spill").is_dir()) {
-            Some(p) => open_project(app, &p, None),
+            Some(p) => open_project(app, &p),
             None => on_menu(app, "open"),
         }
         return;
     }
-    if let Some((dir, port)) = &asked {
-        open_project(app, dir, *port);
+    if let Some(dir) = &asked {
+        open_project(app, dir);
     }
     for root in &saved {
         if Some(root) != asked_root.as_ref() {
-            open_project(app, root, None);
+            open_project(app, root);
         }
     }
-    // Windows open as their servers start; wait for them, then focus the front one last.
+    // Windows open as their boards start; wait for them, then focus the front one last.
     let Some(front) = asked_root.or(saved_front) else { return };
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(20) {
@@ -189,7 +191,7 @@ fn restore(app: &AppHandle, asked: Option<(PathBuf, Option<u16>)>) {
     }
 }
 
-// S-54: the project's diagnostic log, the same file the board server writes (src/log.ts):
+// S-54: the project's diagnostic log, the same file the board writes (src/log.ts):
 // $SPILL_LOG_DIR or ~/.spill/logs, named <project>-<FNV-1a hash of the project folder>.log.
 const LOG_MAX: u64 = 2 * 1024 * 1024;
 
@@ -264,42 +266,12 @@ fn write_log(root: &Path, level: &str, what: &str, message: &str) {
     }
 }
 
-// S-54 req 6: a board server's output goes to its project's log instead of nowhere.
-fn log_output<R: std::io::Read + Send + 'static>(root: PathBuf, pipe: Option<R>, level: &'static str) {
-    let Some(pipe) = pipe else { return };
-    thread::spawn(move || {
-        for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-            if !line.trim().is_empty() {
-                write_log(&root, level, "board server", &line);
-            }
-        }
-    });
-}
-
-// S-54 req 6: log a board server that exits while its window is still open.
-fn watch_server(app: AppHandle, label: String) {
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_secs(2));
-        let state = app.state::<AppState>();
-        let mut w = state.0.lock().unwrap();
-        let Some(p) = w.open.iter_mut().find(|p| p.label == label) else { return };
-        if let Ok(Some(status)) = p.server.try_wait() {
-            let root = p.root.clone();
-            let port = p.port;
-            drop(w);
-            write_log(&root, "error", "board server", &format!("exited unexpectedly ({status}) on port {port}"));
-            return;
-        }
-    });
-}
-
 fn alert(title: &str, message: &str) {
     let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let _ = Command::new("osascript").args(["-e", &format!("display alert \"{}\" message \"{}\"", q(title), q(message))]).status();
 }
 
-// A free port, or `want` when it is free.
-// The bun that runs board servers. `spill app` passes its own (SPILL_BUN); an app opened from the
+// The bun that runs boards. `spill app` passes its own (SPILL_BUN); an app opened from the
 // Dock or Finder gets a minimal PATH without bun, so look where bun is usually installed.
 fn bun_path() -> String {
     if let Ok(b) = std::env::var("SPILL_BUN") {
@@ -312,13 +284,63 @@ fn bun_path() -> String {
         .unwrap_or_else(|| "bun".into())
 }
 
-fn pick_port(want: Option<u16>) -> u16 {
-    if let Some(p) = want {
-        if TcpListener::bind(("127.0.0.1", p)).is_ok() {
-            return p;
+// S-72: the installed app carries the spill binary in Contents/Resources/bin/spill; from a source
+// checkout it runs src/cli.ts with bun.
+fn bundled_spill() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let spill = exe.parent()?.parent()?.join("Resources").join("bin").join("spill");
+    spill.is_file().then_some(spill)
+}
+
+fn board_command() -> Vec<String> {
+    if std::env::var("SPILL_CLI").is_err() {
+        if let Some(spill) = bundled_spill() {
+            return vec![spill.to_string_lossy().into(), "board-pipe".into()];
         }
     }
-    TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).unwrap_or(4747)
+    let cli = std::env::var("SPILL_CLI").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts").into());
+    vec![bun_path(), cli, "board-pipe".into()]
+}
+
+// S-72 req 3: put `spill` on the PATH as a link to the bundled binary: /usr/local/bin when it is
+// writable, else ~/.local/bin.
+fn link_cli() -> Result<PathBuf, String> {
+    let spill = bundled_spill().ok_or("Only the installed Spill app can add spill to the PATH")?;
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let system = PathBuf::from("/usr/local/bin");
+    let dir = if fs::metadata(&system).map(|m| !m.permissions().readonly()).unwrap_or(false) && fs::File::create(system.join(".spill-check")).map(|_| fs::remove_file(system.join(".spill-check"))).is_ok() {
+        system
+    } else {
+        home.join(".local").join("bin")
+    };
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let link = dir.join("spill");
+    // Replace an earlier link, never a spill someone installed there as a file.
+    match fs::symlink_metadata(&link) {
+        Ok(m) if m.file_type().is_symlink() => fs::remove_file(&link).map_err(|e| format!("{}: {e}", link.display()))?,
+        Ok(_) => return Err(format!("{} is already there and is not a link; remove it first", link.display())),
+        Err(_) => {}
+    }
+    std::os::unix::fs::symlink(&spill, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+    Ok(link)
+}
+
+// On the installed app's first launch, offer to add spill to the PATH (once; Settings can do it later).
+fn offer_cli_link() {
+    let marker = spill_home().join("cli-offered");
+    if bundled_spill().is_none() || marker.exists() {
+        return;
+    }
+    let _ = fs::create_dir_all(spill_home());
+    let _ = fs::write(&marker, "");
+    let script = "display dialog \"Add the spill command to your PATH? Agents and your terminal use it to reach your boards.\" buttons {\"Not now\", \"Add\"} default button \"Add\" with title \"Spill\"";
+    let out = Command::new("osascript").args(["-e", script]).output();
+    if out.map(|o| String::from_utf8_lossy(&o.stdout).contains("Add")).unwrap_or(false) {
+        match link_cli() {
+            Ok(link) => alert("spill is on your PATH", &format!("Linked {}. If your shell does not find it, add {} to your PATH.", link.display(), link.parent().map(|p| p.display().to_string()).unwrap_or_default())),
+            Err(e) => alert("Could not add spill to the PATH", &e),
+        }
+    }
 }
 
 fn focus_window(app: &AppHandle, label: &str) {
@@ -329,8 +351,21 @@ fn focus_window(app: &AppHandle, label: &str) {
     }
 }
 
+// The windows that belong to a project: its own (p1) and its design windows (p1-S-3).
+fn project_windows(app: &AppHandle, label: &str) -> Vec<tauri::WebviewWindow> {
+    let prefix = format!("{label}-");
+    app.webview_windows().into_iter().filter(|(l, _)| l == label || l.starts_with(&prefix)).map(|(_, w)| w).collect()
+}
+
+// Tell a project's windows about their board: "change", "down" or "up" (ui/main.ts spillBoard).
+fn tell_windows(app: &AppHandle, label: &str, what: &str) {
+    for w in project_windows(app, label) {
+        let _ = w.eval(format!("window.spillBoard && window.spillBoard({what:?})"));
+    }
+}
+
 // Open the board for `dir` in a new window, or bring its window forward if it is already open.
-fn open_project(app: &AppHandle, dir: &Path, port: Option<u16>) {
+fn open_project(app: &AppHandle, dir: &Path) {
     let Some(root) = find_root(dir) else {
         alert("No Spill board here", &format!("{} has no .spill folder, in it or above it.", dir.display()));
         return;
@@ -345,48 +380,58 @@ fn open_project(app: &AppHandle, dir: &Path, port: Option<u16>) {
         return;
     }
 
-    let bun = bun_path();
-    let cli = std::env::var("SPILL_CLI").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts").into());
-    let port = pick_port(port);
-    let server = match Command::new(bun).arg(cli).arg("serve").arg(port.to_string()).current_dir(&root).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
-        Ok(mut c) => {
-            log_output(root.clone(), c.stdout.take(), "info");
-            log_output(root.clone(), c.stderr.take(), "error");
-            c
-        }
-        Err(e) => {
-            alert("Could not start the board", &format!("{}: {e}", root.display()));
-            return;
-        }
-    };
+    let board = Board::new(root.clone());
     let label = {
         let mut w = state.0.lock().unwrap();
         w.next += 1;
         let label = format!("p{}", w.next);
-        w.open.push(Project { label: label.clone(), root: root.clone(), name: name.clone(), port, server });
+        w.open.push(Project { label: label.clone(), root: root.clone(), name: name.clone(), board: board.clone() });
         label
     };
     touch_recent(&root, &name);
-    watch_server(app.clone(), label.clone());
 
-    // Wait for the server off the main thread, then open the window on it.
+    // The window opens when the board first says it is ready; a board that starts again later
+    // tells the open window it is back.
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+    let ready_tx = Mutex::new(Some(ready_tx));
+    let (app2, label2, root2) = (app.clone(), label.clone(), root.clone());
+    let on = Arc::new(move |e: Event| match e {
+        Event::Ready => match ready_tx.lock().unwrap().take() {
+            Some(tx) => {
+                let _ = tx.send(());
+            }
+            None => tell_windows(&app2, &label2, "up"),
+        },
+        Event::Change => tell_windows(&app2, &label2, "change"),
+        Event::Down(why) => {
+            write_log(&root2, "error", "board", &why);
+            tell_windows(&app2, &label2, "down");
+        }
+        Event::Log(line) => {
+            if !line.trim().is_empty() {
+                write_log(&root2, "error", "board", &line);
+            }
+        }
+    });
+    if let Err(e) = board.start(board_command(), on) {
+        close_project(app, &label);
+        alert("Could not start the board", &format!("{}: {e}", root.display()));
+        return;
+    }
+
     let app = app.clone();
     thread::spawn(move || {
-        let start = Instant::now();
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            if start.elapsed() > Duration::from_secs(15) {
-                close_project(&app, &label);
-                alert("Could not start the board", &format!("The board for {name} did not start on port {port}."));
-                if app.webview_windows().is_empty() {
-                    app.exit(1);
-                }
-                return;
+        if ready_rx.recv_timeout(Duration::from_secs(15)).is_err() {
+            close_project(&app, &label);
+            alert("Could not start the board", &format!("The board for {name} did not start."));
+            if app.webview_windows().is_empty() {
+                app.exit(1);
             }
-            thread::sleep(Duration::from_millis(100));
+            return;
         }
         // ?app tells the page it runs in the app, so design windows open natively (S-45).
-        let url = format!("http://localhost:{port}/?app=1").parse().expect("board url");
-        let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
+        let url = "spill://localhost/?app=1".parse().expect("board url");
+        let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::CustomProtocol(url))
             .title(format!("Spill: {name}"))
             .inner_size(1440.0, 960.0)
             .min_inner_size(900.0, 600.0);
@@ -406,15 +451,14 @@ fn open_project(app: &AppHandle, dir: &Path, port: Option<u16>) {
     });
 }
 
-// Stop a window's board server and forget the window. Its design windows close with it (S-45).
+// Stop a window's board and forget the window. Its design windows close with it (S-45).
 fn close_project(app: &AppHandle, label: &str) {
     let state = app.state::<AppState>();
     let mut w = state.0.lock().unwrap();
     let mut designs = Vec::new();
     if let Some(i) = w.open.iter().position(|p| p.label == label) {
-        let mut p = w.open.remove(i);
-        let _ = p.server.kill();
-        let _ = p.server.wait();
+        let p = w.open.remove(i);
+        p.board.stop();
         designs = w.designs.iter().filter(|d| d.project == label).map(|d| d.label.clone()).collect();
     }
     w.designs.retain(|d| d.label != label && d.project != label);
@@ -433,7 +477,7 @@ fn close_project(app: &AppHandle, label: &str) {
 fn open_designs(app: &AppHandle, root: &Path, spec: &str, view: &str, id: &str, snap: &str) {
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let state = app.state::<AppState>();
-    let Some((project, name, port)) = state.0.lock().unwrap().open.iter().find(|p| p.root == root).map(|p| (p.label.clone(), p.name.clone(), p.port)) else {
+    let Some((project, name)) = state.0.lock().unwrap().open.iter().find(|p| p.root == root).map(|p| (p.label.clone(), p.name.clone())) else {
         return;
     };
     let label = format!("{project}-{spec}");
@@ -443,7 +487,7 @@ fn open_designs(app: &AppHandle, root: &Path, spec: &str, view: &str, id: &str, 
         focus_window(app, &label);
         return;
     }
-    let mut url = format!("http://localhost:{port}/?app=1&designs={spec}&view={view}");
+    let mut url = format!("spill://localhost/?app=1&designs={spec}&view={view}");
     if !id.is_empty() {
         url += &format!("&id={id}");
     }
@@ -451,7 +495,7 @@ fn open_designs(app: &AppHandle, root: &Path, spec: &str, view: &str, id: &str, 
         url += &format!("&snap={snap}");
     }
     let Ok(url) = url.parse() else { return };
-    let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
+    let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::CustomProtocol(url))
         .title(format!("{spec} designs, {name}"))
         .inner_size(1280.0, 860.0)
         .min_inner_size(640.0, 420.0);
@@ -581,7 +625,7 @@ fn on_menu(app: &AppHandle, id: &str) {
                 if let Ok(o) = out {
                     let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
                     if o.status.success() && !path.is_empty() {
-                        open_project(&app, Path::new(&path), None);
+                        open_project(&app, Path::new(&path));
                     }
                 }
             });
@@ -607,7 +651,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             if let Some(i) = id.strip_prefix("recent:").and_then(|i| i.parse::<usize>().ok()) {
                 if let Some((_, path)) = read_recent().get(i).cloned() {
                     let app = app.clone();
-                    thread::spawn(move || open_project(&app, &path, None));
+                    thread::spawn(move || open_project(&app, &path));
                 }
             } else if let Some(label) = id.strip_prefix("win:") {
                 focus_window(app, label);
@@ -618,7 +662,7 @@ fn on_menu(app: &AppHandle, id: &str) {
     }
 }
 
-// `spill app` in another folder sends "open<TAB>dir<TAB>port" here.
+// `spill app` in another folder sends "open<TAB>dir" here.
 fn listen(app: AppHandle) {
     let path = socket_path();
     let _ = fs::create_dir_all(spill_home());
@@ -639,10 +683,9 @@ fn listen(app: AppHandle) {
             match parts.first().map(String::as_str) {
                 Some("open") => {
                     let dir = PathBuf::from(if arg(1).is_empty() { ".".into() } else { arg(1) });
-                    let port = arg(2).parse::<u16>().ok();
                     let _ = (&stream).write_all(b"ok\n");
                     let app = app.clone();
-                    thread::spawn(move || open_project(&app, &dir, port));
+                    thread::spawn(move || open_project(&app, &dir));
                 }
                 // S-45: a board page asks for its spec's design window: designs<TAB>root<TAB>spec<TAB>view<TAB>id<TAB>snap.
                 Some("designs") => {
@@ -654,6 +697,14 @@ fn listen(app: AppHandle) {
                         let (spec, view, id, snap) = (arg(2), arg(3), arg(4), arg(5));
                         thread::spawn(move || open_designs(&app, &root, &spec, &view, &id, &snap));
                     }
+                }
+                // S-72: Settings asks for spill on the PATH.
+                Some("link-cli") => {
+                    let reply = match link_cli() {
+                        Ok(link) => format!("ok\t{}\n", link.display()),
+                        Err(e) => format!("no\t{e}\n"),
+                    };
+                    let _ = (&stream).write_all(reply.as_bytes());
                 }
                 Some("close-designs") => {
                     let root = fs::canonicalize(arg(1)).unwrap_or_default();
@@ -673,21 +724,31 @@ fn main() {
     // `spill app` names its folder in SPILL_OPEN; a launch from the Dock, Finder or Spotlight names
     // none and resumes the saved windows (S-36). A second launch hands its folder to the running
     // app and quits.
-    let asked = std::env::var("SPILL_OPEN").ok().map(|d| (PathBuf::from(d), std::env::var("SPILL_PORT").ok().and_then(|p| p.parse::<u16>().ok())));
+    let asked = std::env::var("SPILL_OPEN").ok().map(PathBuf::from);
     if let Ok(mut s) = UnixStream::connect(socket_path()) {
-        let Some((dir, port)) = &asked else { return };
-        if s.write_all(format!("open\t{}\t{}\n", dir.display(), port.map(|p| p.to_string()).unwrap_or_default()).as_bytes()).is_ok() {
+        let Some(dir) = &asked else { return };
+        if s.write_all(format!("open\t{}\t\n", dir.display()).as_bytes()).is_ok() {
             return;
         }
     }
 
     tauri::Builder::default()
         .manage(AppState::default())
+        // S-71: every window request goes to its project's board process, over its pipe.
+        .register_asynchronous_uri_scheme_protocol("spill", |ctx, req, responder| {
+            let project = ctx.webview_label().split('-').next().unwrap_or("").to_string();
+            let board = ctx.app_handle().state::<AppState>().0.lock().unwrap().open.iter().find(|p| p.label == project).map(|p| p.board.clone());
+            match board {
+                Some(b) => b.request(req, responder),
+                None => responder.respond(tauri::http::Response::builder().status(404).body(b"No board for this window".to_vec()).unwrap()),
+            }
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             app.set_menu(build_menu(&handle)?)?;
             app.on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
             listen(handle.clone());
+            thread::spawn(offer_cli_link);
             thread::spawn(move || restore(&handle, asked));
             Ok(())
         })
@@ -713,10 +774,9 @@ fn main() {
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 let state = app.state::<AppState>();
-                let mut w = state.0.lock().unwrap();
-                for p in w.open.iter_mut() {
-                    let _ = p.server.kill();
-                    let _ = p.server.wait();
+                let w = state.0.lock().unwrap();
+                for p in w.open.iter() {
+                    p.board.stop();
                 }
                 let _ = fs::remove_file(socket_path());
             }

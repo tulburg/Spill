@@ -3,15 +3,57 @@ import { connect } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Board } from "./board";
+import { Agents, agentFor, projectDefault } from "./agents";
+import { type Runner, readStatuses } from "./run";
 import { Designs } from "./designs";
 import { writeLog } from "./log";
-import type { Brief, Store } from "./store";
+import type { Card, Store } from "./store";
+
+// S-72: the page's files and the version are bundled, so the installed binary serves them too.
+import INDEX_HTML from "../ui/index.html" with { type: "text" };
+import APP_CSS from "../ui/app.css" with { type: "text" };
+import LOGO_SVG from "../ui/logo.svg" with { type: "text" };
+import { VERSION, checkUpdate, installedApp, installUpdate } from "./update";
+import { COMPILED } from "./self";
 
 const UI_DIR = join(import.meta.dir, "..", "ui");
-const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")).version;
 
 // The board page gets the latest 200 events. S-56: progress steps (one event per report, 30 to 100
 // a build) have their own allowance of 300, so a build does not push other cards' activity out.
+// S-68: a spec's discussion, oldest first: its comments and notes, the questions blocking it, the
+// agent's changes to it, and when its designs were first drawn. Read from the whole log.
+export type DiscussionItem =
+  | { type: "comment"; at: string; actor: string; agent?: string; text: string; update?: true }
+  | { type: "change"; at: string; actor: string; agent?: string; detail: string }
+  | { type: "question"; at: string; id: string }
+  | { type: "designs"; at: string };
+export function discussion(store: Store, id: string): DiscussionItem[] {
+  // The same rule as the canvas: questions that block, delete or replace this spec, or whose
+  // decision it depends on (and that have no other spec).
+  const all = store.all();
+  const isSpec = (t: string) => all.some((c) => c.id === t && c.kind === "spec");
+  const specOf = (q: Card) => {
+    const direct = q.links.find((l) => ["blocks", "deletes", "replaces"].includes(l.type) && isSpec(l.target))?.target;
+    if (direct) return direct;
+    const ds = q.links.filter((l) => l.type === "answered_by").map((l) => l.target);
+    return all.find((c) => c.kind === "spec" && c.links.some((l) => l.type === "depends_on" && ds.includes(l.target)))?.id;
+  };
+  const qs = new Set(all.filter((c) => c.kind === "question" && specOf(c) === id).map((c) => c.id));
+  const items: DiscussionItem[] = [];
+  let designs: string | null = null;
+  for (const e of store.events()) {
+    if (e.card === id && (e.action === "comment" || e.action === "ready")) items.push({ type: "comment", at: e.at, actor: e.actor, ...(e.agent ? { agent: e.agent } : {}), text: e.detail ?? "" });
+    else if (e.card === id && e.action === "update_request") items.push({ type: "comment", at: e.at, actor: e.actor, text: e.detail ?? "", update: true });
+    else if (e.card === id && e.action === "update" && e.actor !== "user") items.push({ type: "change", at: e.at, actor: e.actor, ...(e.agent ? { agent: e.agent } : {}), detail: e.detail ?? "" });
+    else if (e.action === "ask" && qs.has(e.card)) items.push({ type: "question", at: e.at, id: e.card });
+    else if (e.card === id && e.action === "design" && !designs && (e.detail ?? "").startsWith("created artboard")) designs = e.at;
+  }
+  // A design with a sign-off question shows with that question; otherwise where it was first drawn.
+  const signoff = [...qs].some((q) => store.get(q).design);
+  if (designs && !signoff) items.splice(items.findIndex((i) => i.at > designs!) >>> 0, 0, { type: "designs", at: designs });
+  return items;
+}
+
 function recentEvents(store: Store) {
   const all = store.events();
   const keep = new Set([...all.filter((e) => e.action.startsWith("steps_")).slice(-300), ...all.filter((e) => !e.action.startsWith("steps_")).slice(-200)]);
@@ -32,33 +74,50 @@ function readSettings(): { theme: string } {
   }
 }
 
+// S-72: the spill command on the PATH: the first of the usual places that has it.
+function cliOnPath(): string | null {
+  return ["/usr/local/bin/spill", join(homedir(), ".local", "bin", "spill"), "/opt/homebrew/bin/spill", join(homedir(), ".bun", "bin", "spill")].find((p) => existsSync(p)) ?? null;
+}
+
 // S-45: ask the Spill app for a native design window over its socket (~/.spill/app.sock). Resolves
-// false when no app is listening, so the page opens a browser tab instead.
+// false when no app is listening.
 function tellApp(line: string): Promise<boolean> {
+  return askApp(line).then((r) => r.startsWith("ok"));
+}
+function askApp(line: string): Promise<string> {
   return new Promise((resolve) => {
     const sock = connect(join(homedir(), ".spill", "app.sock"));
     let got = "";
-    const done = (ok: boolean) => (sock.destroy(), resolve(ok));
-    sock.setTimeout(1500, () => done(false));
-    sock.on("error", () => done(false));
+    const done = (r: string) => (sock.destroy(), resolve(r));
+    sock.setTimeout(1500, () => done(""));
+    sock.on("error", () => done(""));
     sock.on("connect", () => sock.write(`${line}\n`));
     sock.on("data", (d) => {
       got += d.toString();
-      if (got.includes("\n")) done(got.startsWith("ok"));
+      if (got.includes("\n")) done(got.split("\n")[0]);
     });
   });
 }
 const clean = (v: unknown) => String(v ?? "").replace(/[\t\n]/g, "");
 
+// From source the page's files are read on each load, so edits show on reload.
+const asset = (name: string, bundled: string, type: string) =>
+  new Response(COMPILED ? bundled : Bun.file(join(UI_DIR, name)), { headers: { "content-type": type } });
+
+// The installed binary carries app.js built ahead (src/compiled.ts); from source it is built on load.
 async function bundle(): Promise<string> {
+  const built = (globalThis as { SPILL_APP_JS?: string }).SPILL_APP_JS;
+  if (COMPILED || built) return built ?? "";
   const out = await Bun.build({ entrypoints: [join(UI_DIR, "main.ts")], target: "browser" });
   if (!out.success) throw new Error(out.logs.map(String).join("\n"));
   return out.outputs[0].text();
 }
 
-// Serves the canvas UI and the board API for one project, with live updates over SSE.
-export async function startServer(store: Store, port = 4747) {
-  const clients = new Set<ReadableStreamDefaultController>();
+// S-71: the canvas UI and the board API for one project, as a function from Request to Response.
+// Nothing listens on a port: the desktop app passes each window's requests in over a pipe (src/pipe.ts).
+// onChange runs (debounced) whenever the board files change, so the app can tell its windows.
+export type BoardHandler = { handle: (req: Request) => Promise<Response>; close: () => void };
+export function boardHandler(store: Store, onChange: () => void = () => {}, runner?: Runner): BoardHandler {
   // S-45: every spec's artboards, each with v (its file's mtime) so the UI refetches only what changed.
   const designSummary = () =>
     Object.fromEntries(
@@ -94,26 +153,13 @@ export async function startServer(store: Store, port = 4747) {
   // S-46: each spec's review feedback (pins, comments, reviews), for the viewer.
   const feedbackSummary = () => Object.fromEntries(new Designs(store).list().map((s) => [s.spec, new Designs(store, "user").feedback(s.spec)]));
   let timer: ReturnType<typeof setTimeout> | undefined;
-  watch(store.dir, { recursive: true }, () => {
+  const watcher = watch(store.dir, { recursive: true }, () => {
     clearTimeout(timer);
-    timer = setTimeout(() => {
-      for (const c of clients) {
-        try {
-          c.enqueue("data: change\n\n");
-        } catch {
-          clients.delete(c);
-        }
-      }
-    }, 80);
+    timer = setTimeout(onChange, 80);
   });
 
   const json = (data: unknown, status = 200) => Response.json(data, { status });
   const user = () => new Board(store, "user");
-  // S-55: brief files are paths under .spill/attachments/; the app gets each one's name and size too.
-  const attachDir = join(store.dir, "attachments");
-  const briefFiles = (v: unknown): string[] => (Array.isArray(v) ? v.map(String).filter((p) => dirname(p) === attachDir && existsSync(p)) : []);
-  const briefInfo = (b: Brief | null) =>
-    b && { text: b.text, files: b.files.map((path) => ({ path, name: path.split("/").pop() ?? path, size: existsSync(path) ? statSync(path).size : 0 })) };
   const act = async (req: Request, fn: (body: any) => unknown) => {
     try {
       const body = req.headers.get("content-type")?.includes("json") ? await req.json() : {};
@@ -154,15 +200,12 @@ export async function startServer(store: Store, port = 4747) {
   for (const ev of ["uncaughtException", "unhandledRejection"] as const)
     process.on(ev, (e: unknown) => writeLog(store, { source: "server", level: "error", what: ev, message: (e as Error)?.stack ?? String(e) }));
 
-  const server = Bun.serve({
-    port,
-    idleTimeout: 0,
-    routes: logged({
-      "/": () => new Response(Bun.file(join(UI_DIR, "index.html"))),
-      "/app.css": () => new Response(Bun.file(join(UI_DIR, "app.css"))),
-      "/logo.svg": () => new Response(Bun.file(join(UI_DIR, "logo.svg")), { headers: { "content-type": "image/svg+xml" } }),
+  const routes = logged({
+      "/": () => asset("index.html", INDEX_HTML, "text/html;charset=utf-8"),
+      "/app.css": () => asset("app.css", APP_CSS, "text/css;charset=utf-8"),
+      "/logo.svg": () => asset("logo.svg", LOGO_SVG, "image/svg+xml"),
       "/app.js": async () => new Response(await bundle(), { headers: { "content-type": "text/javascript" } }),
-      "/api/board": () => json({ project: store.config().project, cards: store.all(), focus: store.focus(), checks: store.checks(), todos: store.todos(), files: store.files(), rejections: new Board(store, "user").rejections().map((r) => ({ id: r.card.id, reason: r.reason, at: r.at })), events: recentEvents(store), versions: Object.fromEntries(store.all().filter((c) => c.kind === "spec" && store.versions(c.id).length).map((c) => [c.id, new Board(store, "user").versions(c)])), messages: store.events().filter((e) => e.card === "-" && (e.action === "message" || e.action === "reply")), messageState: store.messageState(), root: dirname(store.dir), designs: designSummary(), feedback: feedbackSummary(), approvedDesigns: approvedSummary(), specVersions: Object.fromEntries(store.all().filter((c) => c.kind === "spec").map((c) => [c.id, new Board(store, "user").version(c)])), blank: new Board(store, "user").blank(), brief: briefInfo(store.brief()), briefDraft: briefInfo(store.briefDraft()) }),
+      "/api/board": () => json({ project: store.config().project, agents: Object.values(readStatuses(store)), tasks: store.tasks(), cards: store.all(), focus: store.focus(), checks: store.checks(), todos: store.todos(), files: store.files(), rejections: new Board(store, "user").rejections().map((r) => ({ id: r.card.id, reason: r.reason, at: r.at })), events: recentEvents(store), versions: Object.fromEntries(store.all().filter((c) => c.kind === "spec" && store.versions(c.id).length).map((c) => [c.id, new Board(store, "user").versions(c)])), messages: store.events().filter((e) => e.card === "-" && (e.action === "message" || e.action === "reply")), messageState: store.messageState(), root: dirname(store.dir), designs: designSummary(), feedback: feedbackSummary(), approvedDesigns: approvedSummary(), specVersions: Object.fromEntries(store.all().filter((c) => c.kind === "spec").map((c) => [c.id, new Board(store, "user").version(c)])), blank: new Board(store, "user").blank() }),
       // S-45: one artboard's HTML, for the spec viewer's previews and larger canvas.
       "/api/designs/:spec/:id": (req) => {
         const { spec, id } = req.params;
@@ -206,22 +249,6 @@ export async function startServer(store: Store, port = 4747) {
           return (await tellApp(["close-designs", dirname(store.dir), b.spec].join("\t"))) ? json({ ok: true }) : json({ error: "No Spill app" }, 404);
         },
       },
-      "/api/stream": () => {
-        let ctl: ReadableStreamDefaultController;
-        return new Response(
-          new ReadableStream({
-            start(c) {
-              ctl = c;
-              clients.add(c);
-              c.enqueue("data: hello\n\n");
-            },
-            cancel() {
-              clients.delete(ctl);
-            },
-          }),
-          { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } },
-        );
-      },
       "/api/cards/:id/approve": {
         // S-29 v2: an alias of Build.
         POST: (req) => act(req, (b) => user().build({ id: req.params.id, note: b.note || undefined })),
@@ -260,8 +287,29 @@ export async function startServer(store: Store, port = 4747) {
             if (process.platform === "darwin") Bun.spawn(["open", target]);
           }),
       },
+      // S-69: on launch the app asks whether a newer version is out, and installs it on request.
+      "/api/update": {
+        GET: async () => {
+          try {
+            const r = await checkUpdate();
+            return json({ current: VERSION, available: r ? { version: r.version, page: r.page, notes: r.notes } : null, installed: !!installedApp() });
+          } catch (e) {
+            return json({ current: VERSION, available: null, error: (e as Error).message });
+          }
+        },
+        POST: async () => {
+          try {
+            const r = await checkUpdate();
+            if (!r) return json({ error: `Spill ${VERSION} is the latest version` }, 400);
+            // The board process's parent is the app: the swap waits for it to quit.
+            return json({ ok: true, message: await installUpdate(r, process.ppid) });
+          } catch (e) {
+            return json({ error: (e as Error).message }, 400);
+          }
+        },
+      },
       "/api/settings": {
-        GET: () => json({ ...readSettings(), version: VERSION }),
+        GET: () => json({ ...readSettings(), version: VERSION, cli: cliOnPath() }),
         POST: (req) =>
           act(req, (body) => {
             if (!THEMES.includes(body?.theme)) throw new Error("Theme must be system, light or dark");
@@ -269,6 +317,26 @@ export async function startServer(store: Store, port = 4747) {
             if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
             writeFileSync(settingsFile(), JSON.stringify({ ...readSettings(), theme: body.theme }, null, 2) + "\n");
           }),
+      },
+      // S-74: the connected agents and which one this project uses by default.
+      "/api/agents": () => {
+        const agents = new Agents();
+        return json({ agents: agents.list(), default: agentFor(store, undefined, agents)?.name ?? null, projectDefault: projectDefault(store) ?? null });
+      },
+      // S-75: the user's Stop on the agent's current work.
+      "/api/agent/stop": {
+        POST: async (req: Request) => {
+          const { agent } = (await req.json().catch(() => ({}))) as { agent?: string };
+          return runner?.stop(agent) ? json({ ok: true }) : json({ error: `${agent ?? "The agent"} is not working` }, 400);
+        },
+      },
+      // S-72: link the app's bundled spill into the PATH (only the installed app can).
+      "/api/cli-link": {
+        POST: async () => {
+          const r = await askApp("link-cli");
+          if (r.startsWith("ok")) return json({ ok: true });
+          return json({ error: r.split("\t")[1] || "The Spill app did not answer" }, 400);
+        },
       },
       // S-23: a board-level message to Claude.
       // S-8: files come as base64 and are saved under .spill/attachments/ first.
@@ -279,28 +347,6 @@ export async function startServer(store: Store, port = 4747) {
             const paths = files.map((f) => store.saveAttachment(String(f.name ?? "file"), Buffer.from(String(f.data ?? ""), "base64")));
             user().message(String(b.text ?? ""), paths, b.thread ? String(b.thread) : undefined);
           }),
-      },
-      // S-55: send the project brief (text and the paths of files already uploaded).
-      "/api/brief": { POST: (req) => act(req, (b) => user().sendBrief({ text: String(b.text ?? ""), files: briefFiles(b.files) })) },
-      // S-55: the unsent brief, saved as the user types; empty text and no files clears it.
-      "/api/brief/draft": {
-        POST: (req) =>
-          act(req, (b) => {
-            const files = briefFiles(b.files);
-            store.saveBriefDraft(String(b.text ?? "").trim() || files.length ? { text: String(b.text ?? ""), files } : null);
-          }),
-      },
-      // S-55: one file for the brief, sent as raw bytes (videos can be large), saved under attachments/.
-      "/api/brief/attach": {
-        POST: async (req) => {
-          try {
-            const name = new URL(req.url).searchParams.get("name") || "file";
-            const path = store.saveAttachment(name, new Uint8Array(await req.arrayBuffer()));
-            return json(briefInfo({ text: "", files: [path] })!.files[0]);
-          } catch (e) {
-            return json({ error: (e as Error).message }, 400);
-          }
-        },
       },
       // S-30: a saved message attachment, for thumbnails in thread cards.
       "/api/attachments/:name": (req) => {
@@ -325,6 +371,11 @@ export async function startServer(store: Store, port = 4747) {
       "/api/cards/:id/update": {
         POST: (req) => act(req, (b) => user().requestUpdate({ id: req.params.id, text: b.text })),
       },
+      "/api/cards/:id/discussion": (req) => {
+        const id = req.params.id;
+        if (!/^S-\d+$/.test(id) || !store.ids().includes(id)) return json({ error: "No such spec" }, 404);
+        return json(discussion(store, id));
+      },
       "/api/cards/:id/comment": {
         POST: (req) => act(req, (b) => user().comment({ id: req.params.id, text: b.text })),
       },
@@ -336,7 +387,29 @@ export async function startServer(store: Store, port = 4747) {
             writeLog(store, { source: "ui", level, what: String(b.what ?? "page").slice(0, 120), card: typeof b.card === "string" && /^[A-Z]+-\d+$/.test(b.card) ? b.card : undefined, message: String(b.message ?? "") });
           }),
       },
-    }),
   });
-  return server;
+
+  // Exact segments win over :params (so /api/designs/S-1/feedback is not read as an artboard id).
+  const table = Object.entries(routes)
+    .map(([path, r]) => {
+      const names: string[] = [];
+      const re = new RegExp(`^${path.replace(/:(\w+)/g, (_, n) => (names.push(n), "([^/]+)"))}$`);
+      return { re, names, r };
+    })
+    .sort((a, b) => a.names.length - b.names.length);
+  return {
+    async handle(req: Request): Promise<Response> {
+      const path = new URL(req.url).pathname;
+      for (const { re, names, r } of table) {
+        const m = path.match(re);
+        if (!m) continue;
+        const h = typeof r === "function" ? r : r[req.method];
+        if (!h) return new Response("Method not allowed", { status: 405 });
+        (req as any).params = Object.fromEntries(names.map((n, i) => [n, decodeURIComponent(m[i + 1])]));
+        return h(req);
+      }
+      return new Response("Not found", { status: 404 });
+    },
+    close: () => (clearTimeout(timer), watcher.close()),
+  };
 }

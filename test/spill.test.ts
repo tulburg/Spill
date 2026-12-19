@@ -1,18 +1,33 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Board } from "../src/board";
 import { Designs } from "../src/designs";
 import { LOG_MAX, logFile, readLog, writeLog } from "../src/log";
-import { handle } from "../src/mcp";
-import { startServer } from "../src/server";
+import { parseFlags, findTool, runTool, toolHelp, toolList } from "../src/call";
+import { boardHandler } from "../src/server";
+import { answer } from "../src/pipe";
+import { COMPILED, selfCommand } from "../src/self";
+import { Agents, agentFor, projectDefault, setProjectDefault } from "../src/agents";
+import { Runner, agentsLine, readStatus, workPrompt } from "../src/run";
 import { lineDiff } from "../src/diff";
+import { TOOLS } from "../src/tools";
 import { Store, formatCard, parseCard } from "../src/store";
+import { callTool, setupFiles, setupNext, setupRoot } from "../src/setup";
+import { inboxLine } from "../src/wake";
 
 const REPO_SPILL = join(import.meta.dir, "..", ".spill");
+
+// One agent call (S-70), shaped { result: { content, isError } } as the tests read it.
+const run = (s: Store, name: string, args: object = {}) => {
+  const r = runTool(s, name, args as Record<string, unknown>);
+  return { result: { content: r.content, ...(r.ok ? {} : { isError: true }) } };
+};
 // S-54: tests never write to the real ~/.spill/logs.
 process.env.SPILL_LOG_DIR = mkdtempSync(join(tmpdir(), "spill-logs-"));
+// S-60: tests run as a plain process, never as the Claude session that may have started them.
+for (const k of ["CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID"]) delete process.env[k];
 
 let dir: string;
 let store: Store;
@@ -164,11 +179,10 @@ describe("links and decisions", () => {
   });
 });
 
-describe("MCP instructions", () => {
-  test("initialize sends the full rules to the client", () => {
-    const r = handle(store, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) as any;
-    const text: string = r.result.instructions;
-    for (const rule of ["fetch and update spec state", "A split is a reorganization", "Specs before code", "Only the user builds", "Read what the user wrote and act on what it means", "spill_checks", "(reverted)", "Fix failing check", "spill_reply", "update_request"])
+describe("agent instructions (S-70)", () => {
+  test("SPILL.md carries the full rules", () => {
+    const text = readFileSync(join(REPO_SPILL, "SPILL.md"), "utf8");
+    for (const rule of ["fetch and update spec state", "A split is a reorganization", "Specs before code", "Only the user builds", "Read what the user wrote and act on what it means", "spill_checks", "(reverted)", "Fix failing check", "spill_reply", "update_request", "spill help", "Bash(spill:*)"])
       expect(text).toContain(rule);
   });
 });
@@ -363,7 +377,7 @@ describe("deleting a card (S-53)", () => {
 
 describe("spec versions (S-34)", () => {
   const call = (name: string, args: object = {}) =>
-    handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any;
+    run(store, name, args) as any;
   test("each text change keeps a version; the approved one is marked; spill_get lists the changes", () => {
     claude.draftSpec({ title: "a", body: "## Requirements\n1. one\n2. two" });
     user.setStatus({ id: "S-1", status: "approved" });
@@ -443,17 +457,15 @@ describe("inbox", () => {
   });
 });
 
-describe("mcp", () => {
+describe("agent tools", () => {
   const call = (name: string, args: object = {}) =>
-    handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any;
+    run(store, name, args) as any;
 
-  test("initialize and list the 31 tools", () => {
-    const init = handle(store, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }) as any;
-    expect(init.result.serverInfo.name).toBe("spill");
-    const list = handle(store, { jsonrpc: "2.0", id: 2, method: "tools/list" }) as any;
-    expect(list.result.tools.map((t: any) => t.name)).toEqual([
-      "spill_board", "spill_get", "spill_ask", "spill_draft_spec", "spill_update",
-      "spill_set_status", "spill_comment", "spill_link", "spill_unlink", "spill_record", "spill_files", "spill_propose_replace", "spill_propose_delete", "spill_rejections", "spill_focus", "spill_checks", "spill_progress", "spill_reply", "spill_inbox",
+  test("spill help lists the 36 tools in order", () => {
+    expect(toolList().split("\n").map((l) => l.split(" ")[0])).toEqual([
+      "spill_board", "spill_get", "spill_ask", "spill_section",
+      "spill_draft_spec", "spill_update",
+      "spill_set_status", "spill_comment", "spill_link", "spill_unlink", "spill_record", "spill_files", "spill_propose_replace", "spill_propose_delete", "spill_rejections", "spill_agents", "spill_assign", "spill_task", "spill_task_done", "spill_focus", "spill_checks", "spill_progress", "spill_reply", "spill_inbox",
       "spill_design_list", "spill_design_create_artboard", "spill_design_write_html", "spill_design_read", "spill_design_update_styles", "spill_design_duplicate", "spill_design_delete", "spill_design_screenshot", "spill_design_feedback", "spill_design_reply",
       "spill_batch", "spill_logs",
     ]);
@@ -503,7 +515,7 @@ describe("mcp", () => {
     // Not on cards that are not being built.
     claude.draftSpec({ title: "b" });
     expect(call("spill_comment", { id: "S-2", text: "x" }).result.content[0].text).not.toContain("reported no step");
-    expect((handle(store, { jsonrpc: "2.0", id: 2, method: "tools/list" }) as any).result.tools.some((t: any) => t.name === "spill_todos")).toBe(false);
+    expect(toolList()).not.toContain("spill_todos");
   });
 
   test("spill_batch runs every call in order, as one by one would (S-56)", () => {
@@ -564,7 +576,7 @@ describe("mcp", () => {
     expect(store.get(c.id).comments).toContain("two");
     expect(store.get(c.id).comments).not.toContain("four");
     const [e] = readLog(store);
-    expect(e).toMatchObject({ source: "mcp", what: "spill_set_status", card: c.id });
+    expect(e).toMatchObject({ source: "agent", what: "spill_set_status", card: c.id });
     expect(e.message).toContain("in spill_batch, call 3");
   });
 
@@ -591,7 +603,7 @@ describe("mcp", () => {
   });
 
   test("check results are stored per spec and logged (S-13)", () => {
-    call("spill_draft_spec", { title: "a" });
+    call("spill_draft_spec", { title: "a", checked: "none related" });
     expect(call("spill_checks", { id: "S-1", running: true }).result.content[0].text).toBe("Checks running on S-1");
     expect(store.checks()["S-1"].running).toBe(true);
     const r = call("spill_checks", { id: "S-1", results: [{ name: "focus is stored", pass: true }, { name: "weights_sum.py", pass: false, detail: "sum 0.98" }] });
@@ -635,19 +647,15 @@ describe("mcp", () => {
     expect(store.messageState()).toBeNull();
   });
 
-  test("notifications get no reply", () => {
-    expect(handle(store, { jsonrpc: "2.0", method: "notifications/initialized" })).toBeUndefined();
-  });
-
   test("tool errors come back as isError results", () => {
-    call("spill_draft_spec", { title: "a" });
+    call("spill_draft_spec", { title: "a", checked: "none related" });
     const r = call("spill_set_status", { id: "S-1", status: "approved" });
     expect(r.result.isError).toBe(true);
     expect(r.result.content[0].text).toMatch(/press Build on S-1/);
   });
 
   test("tools act as Claude", () => {
-    call("spill_draft_spec", { title: "a" });
+    call("spill_draft_spec", { title: "a", checked: "none related" });
     call("spill_link", { from: "S-1", type: "depends_on", to: "SEC-1" });
     expect(store.get("S-1").links).toEqual([{ type: "depends_on", target: "SEC-1" }]);
     expect(store.events().every((e) => e.actor === "claude")).toBe(true);
@@ -656,7 +664,7 @@ describe("mcp", () => {
 
 describe("spotlight", () => {
   const call = (name: string, args: object = {}) =>
-    handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any;
+    run(store, name, args) as any;
 
   test("focus is stored, logged, and shown on the board", () => {
     claude.draftSpec({ title: "a" });
@@ -687,7 +695,7 @@ describe("spotlight", () => {
 
 describe("rejection queue", () => {
   const call = (name: string, args: object = {}) =>
-    handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any;
+    run(store, name, args) as any;
   const text = (name: string, args: object = {}) => call(name, args).result.content[0].text as string;
 
   test("a rejection waits with its reason and heads the board and inbox", () => {
@@ -695,7 +703,7 @@ describe("rejection queue", () => {
     user.setStatus({ id: "S-1", status: "rejected", note: "too broad" });
     expect(text("spill_rejections")).toMatch(/^S-1 a\n  rejected .*: too broad$/);
     expect(text("spill_board").split("\n")[0]).toBe("Rejections waiting: S-1 (see spill_rejections)");
-    expect(text("spill_inbox").split("\n")[0]).toBe("Rejections waiting: S-1 (see spill_rejections)");
+    expect(text("spill_inbox").split("\n\n")[1]).toBe("Rejections waiting: S-1 (see spill_rejections)");
   });
 
   test("moving the card to discussing empties the queue; re-rejecting brings it back", () => {
@@ -783,7 +791,7 @@ describe("one Build button (S-29 v2)", () => {
   });
 
   test("a design question offers the design or its variants; a pick marks it chosen and enables Build (S-46)", () => {
-    const call = (name: string, args: object) => handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any;
+    const call = (name: string, args: object) => run(store, name, args) as any;
     claude.draftSpec({ title: "a" });
     expect(() => claude.ask({ title: "d", design: true })).toThrow(/must block/);
     expect(() => claude.ask({ title: "d", blocks: ["S-1"], design: true })).toThrow(/no designs yet/);
@@ -815,7 +823,7 @@ describe("one Build button (S-29 v2)", () => {
   });
 
   test("a rewritten or reopened design question keeps its options, rebuilt from the designs (S-46 req 6)", () => {
-    const call = (name: string, args: object) => handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any;
+    const call = (name: string, args: object) => run(store, name, args) as any;
     claude.draftSpec({ title: "a" });
     call("spill_design_create_artboard", { spec: "S-1", title: "Calm", variant: "A", styles: { width: 400, height: 300 } });
     call("spill_design_create_artboard", { spec: "S-1", title: "Bold", variant: "B", styles: { width: 400, height: 300 } });
@@ -831,7 +839,7 @@ describe("one Build button (S-29 v2)", () => {
   });
 
   test("a design question answered in the user's own words leaves Build to the user (S-46 req 8)", () => {
-    const call = (name: string, args: object) => handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any;
+    const call = (name: string, args: object) => run(store, name, args) as any;
     claude.draftSpec({ title: "a" });
     call("spill_design_create_artboard", { spec: "S-1", title: "Calm", variant: "A", styles: { width: 400, height: 300 } });
     call("spill_design_create_artboard", { spec: "S-1", title: "Bold", variant: "B", styles: { width: 400, height: 300 } });
@@ -847,7 +855,7 @@ describe("one Build button (S-29 v2)", () => {
 });
 
 test("changing an approved spec's text says it needs approval again", () => {
-  const call = (name: string, args: object) => (handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any).result.content[0].text as string;
+  const call = (name: string, args: object) => (run(store, name, args) as any).result.content[0].text as string;
   claude.draftSpec({ title: "a", body: "## Requirements\n1. One" });
   expect(call("spill_update", { id: "S-1", body: "## Requirements\n1. One\n2. Two" })).not.toContain("approve it again");
   user.setStatus({ id: "S-1", status: "approved" });
@@ -857,7 +865,7 @@ test("changing an approved spec's text says it needs approval again", () => {
 
 describe("message threads (S-30)", () => {
   const call = (name: string, args: object = {}) =>
-    (handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any).result.content[0].text as string;
+    (run(store, name, args) as any).result.content[0].text as string;
   const msgs = () => store.events().filter((e) => e.card === "-");
 
   test("replies go to the latest open thread or a named one; inbox lines name the thread", () => {
@@ -870,7 +878,7 @@ describe("message threads (S-30)", () => {
     expect(store.messageState()).toBe("received");
     Bun.sleepSync(2);
     user.message("follow up", [], t1);
-    const lines = call("spill_inbox").split("\n");
+    const lines = call("spill_inbox").split("\n").slice(2);
     expect(lines[0]).toMatch(/first  \(new thread\)$/);
     expect(lines[2]).toContain(`follow up  (in thread of ${t1.slice(0, 16).replace("T", " ")})`);
     // Default: the latest open thread, which is t1 now (its follow up is newest).
@@ -896,10 +904,10 @@ describe("message threads (S-30)", () => {
   });
 });
 
-// S-44: designs per spec, through the MCP tools.
+// S-44: designs per spec, through the agent tools.
 describe("designs", () => {
   const call = (name: string, args: object = {}) => {
-    const r: any = handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+    const r: any = run(store, name, args);
     if (r.result.isError) throw new Error(r.result.content[0].text);
     return r.result.content[0].text as string;
   };
@@ -1054,7 +1062,7 @@ describe("designs", () => {
     const u = new Designs(store, "user");
     u.pin({ spec: "S-1", artboard: a, x: 10, y: 10, text: "Move this" });
     u.note({ spec: "S-1", text: "Warmer colors" });
-    expect(handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "spill_design_reply", arguments: { spec: "S-1", comment: "c-1", text: "x" } } }) as any).toMatchObject({ result: { isError: true } });
+    expect(run(store, "spill_design_reply", { spec: "S-1", comment: "c-1", text: "x" }) as any).toMatchObject({ result: { isError: true } });
     u.sendReview("S-1");
     expect(() => u.reply({ spec: "S-1", comment: "c-1", resolve: true })).toThrow(/Only Claude resolves/);
     expect(call("spill_design_reply", { spec: "S-1", comment: "c-1", text: "Warmed the palette", resolve: true })).toBe("Replied to and resolved comment c-1");
@@ -1123,7 +1131,7 @@ describe("designs", () => {
 
 describe("diagnostic log (S-54)", () => {
   const call = (name: string, args: object = {}) =>
-    handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any;
+    run(store, name, args) as any;
 
   test("lives under the log dir, named by project and folder hash, never in .spill", () => {
     const f = logFile(store);
@@ -1132,11 +1140,11 @@ describe("diagnostic log (S-54)", () => {
     expect(f.includes(".spill/")).toBe(false);
   });
 
-  test("a failed MCP call is logged with the tool, cut arguments and error; spill_logs reads it", () => {
+  test("a failed agent call is logged with the tool, cut arguments and error; spill_logs reads it", () => {
     claude.draftSpec({ title: "a" });
     expect(call("spill_set_status", { id: "S-1", status: "active", note: "x".repeat(500) }).result.isError).toBe(true);
     const [e] = readLog(store);
-    expect(e.source).toBe("mcp");
+    expect(e.source).toBe("agent");
     expect(e.what).toBe("spill_set_status");
     expect(e.card).toBe("S-1");
     expect(e.message).toContain("queued");
@@ -1155,12 +1163,13 @@ describe("diagnostic log (S-54)", () => {
   test("the board server logs refused requests and accepts page entries", async () => {
     claude.draftSpec({ title: "a" });
     claude.ask({ title: "q", blocks: ["S-1"] });
-    const server = await startServer(store, 0);
-    const base = `http://localhost:${server.port}`;
+    const server = boardHandler(store);
+    const base = "spill://localhost";
+    const fetch = (url: string, init?: RequestInit) => server.handle(new Request(url, init));
     const r = await fetch(`${base}/api/cards/S-1/approve`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     expect(r.status).toBe(400);
     await fetch(`${base}/api/log`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ level: "info", what: 'disabled button "Approve"', message: "disabled: Answer the open questions first", card: "S-1" }) });
-    server.stop(true);
+    server.close();
     const log = readLog(store);
     expect(log[0]).toMatchObject({ source: "server", level: "error", what: "POST /api/cards/S-1/approve", card: "S-1" });
     expect(log[0].message).toContain("open questions");
@@ -1168,45 +1177,35 @@ describe("diagnostic log (S-54)", () => {
   });
 });
 
-describe("project brief (S-55)", () => {
+describe("a new project starts with the chat (S-67)", () => {
   const call = (name: string, args: object = {}) =>
-    (handle(store, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) as any).result.content[0].text as string;
+    (run(store, name, args) as any).result.content[0].text as string;
+  beforeEach(() => rmSync(join(store.cardsDir, "SEC-1.md")));
 
-  test("a board with no cards and no brief is blank, and spill_board says so", () => {
-    rmSync(join(store.cardsDir, "SEC-1.md"));
+  test("a board with no cards and no message is blank, and spill_board says so", () => {
     expect(user.blank()).toBe(true);
-    expect(call("spill_board")).toContain("Blank board: waiting for the project brief");
-    user.sendBrief({ text: "# Tide\nA booking tool." });
+    expect(call("spill_board")).toContain("Blank board: waiting for the user's first message");
+    expect(call("spill_board")).not.toMatch(/brief/i);
+  });
+
+  test("the first message is an ordinary message; the board stops being blank and asks Claude to build from it", () => {
+    const f = store.saveAttachment("berth-map.pdf", new Uint8Array([1]));
+    user.message("A tide and berth planner for small marinas.", [f]);
     expect(user.blank()).toBe(false);
-    expect(call("spill_board")).toContain("The board is empty.");
+    const [e] = claude.inbox();
+    expect(e).toMatchObject({ actor: "user", action: "message", card: "-" });
+    expect(e.detail).toBe(`A tide and berth planner for small marinas. [attached: ${f}]`);
+    expect(call("spill_board")).toContain("No cards yet: build the board from the user's first message");
+    claude.draftSpec({ title: "Berth calendar" });
+    expect(call("spill_board")).not.toContain("No cards yet");
   });
 
-  test("the first brief is saved with its files, clears the draft, and reaches the inbox", () => {
-    const f = store.saveAttachment("notes.pdf", new Uint8Array([1, 2, 3]));
-    store.saveBriefDraft({ text: "# Tide", files: [f] });
-    expect(store.briefDraft()).toEqual({ text: "# Tide", files: [f] });
-    expect(() => claude.sendBrief({ text: "x" })).toThrow("Only the user");
-    expect(() => user.sendBrief({ text: "  " })).toThrow("needs some text");
-    user.sendBrief({ text: "# Tide\nA booking tool.", files: [f] });
-    expect(readFileSync(store.briefPath, "utf8")).toContain(`- ${f}`);
-    expect(store.brief()).toEqual({ text: "# Tide\nA booking tool.", files: [f] });
-    expect(store.briefDraft()).toBeNull();
-    const inbox = call("spill_inbox");
-    expect(inbox).toContain(`brief      -  Project brief: ${store.briefPath} [attached: ${f}]`);
-  });
-
-  test("a changed brief keeps the old one and reaches the inbox with the diff", () => {
-    const f = store.saveAttachment("clip.mov", new Uint8Array([1]));
-    user.sendBrief({ text: "# Tide\nA booking tool.\n- Payments" });
-    expect(() => user.sendBrief({ text: "# Tide\nA booking tool.\n- Payments" })).toThrow("has not changed");
-    call("spill_inbox");
-    user.sendBrief({ text: "# Tide\nA booking tool for schools.\n- Payments\n- Weather holds", files: [f] });
-    expect(readdirSync(join(dir, "briefs")).length).toBe(1);
-    const inbox = call("spill_inbox");
-    expect(inbox).toContain(`Project brief changed: ${store.briefPath}`);
-    expect(inbox).toContain("- A booking tool.\n+ A booking tool for schools.");
-    expect(inbox).toContain("+ - Weather holds");
-    expect(inbox).toContain(`Files added: ${f}`);
+  test("no brief API or tool text remains", async () => {
+    const h = boardHandler(store, () => {});
+    expect((await h.handle(new Request("http://x/api/brief", { method: "POST", body: "{}" }))).status).toBe(404);
+    const board = await (await h.handle(new Request("http://x/api/board"))).json();
+    expect(Object.keys(board).filter((k) => /brief/i.test(k))).toEqual([]);
+    expect(JSON.stringify(TOOLS.map((t) => [t.description, t.inputSchema]))).not.toMatch(/brief/i);
   });
 });
 
@@ -1220,4 +1219,733 @@ test("a Fix request lets Claude reopen a done spec, once (S-25)", () => {
   claude.setStatus({ id: "S-1", status: "active" });
   claude.setStatus({ id: "S-1", status: "done" });
   expect(() => claude.setStatus({ id: "S-1", status: "active" })).toThrow(/Fix request/);
+});
+
+describe("check before drafting (S-61)", () => {
+  const raw = (name: string, args: object) => run(store, name, args) as any;
+  const text = (name: string, args: object) => raw(name, args).result.content[0].text as string;
+  const voice = "## Purpose\nRecord voice memos from the toolbar and transcribe them with Whisper into searchable notes.\n\n## Requirements\n1. Toolbar microphone records a memo.\n2. Whisper transcribes the recording.\n3. Transcripts are searchable notes.";
+
+  test("a draft without checked is refused, naming the rule", () => {
+    const r = raw("spill_draft_spec", { title: "X", section: "SEC-1" });
+    expect(r.result.isError).toBe(true);
+    expect(r.result.content[0].text).toContain("S-61");
+    expect(store.ids().filter((i) => i.startsWith("S-"))).toEqual([]);
+  });
+
+  test("checked becomes the card's first comment", () => {
+    const out = text("spill_draft_spec", { title: "Y", section: "SEC-1", checked: "S-3 covers sorting, not filters" });
+    const id = out.match(/S-\d+/)![0];
+    expect(store.get(id).comments.trim().split("\n")[0]).toContain("Checked before drafting: S-3 covers sorting, not filters");
+  });
+
+  test("a draft that mostly matches an existing spec lists it", () => {
+    const old = claude.draftSpec({ title: "Voice memos with Whisper transcripts", section: "SEC-1", body: voice });
+    const out = text("spill_draft_spec", { title: "Transcribe toolbar voice memos", section: "SEC-1", checked: "none related", body: "## Purpose\nRecord memos from the toolbar microphone; Whisper transcribes them into searchable notes." });
+    expect(out).toContain("Similar specs:");
+    expect(out).toContain(old.id);
+    expect(out).toContain("update it instead and propose deleting this draft");
+  });
+
+  test("an unrelated draft lists nothing", () => {
+    claude.draftSpec({ title: "Voice memos with Whisper transcripts", section: "SEC-1", body: voice });
+    const out = text("spill_draft_spec", { title: "Dark mode color tokens", section: "SEC-1", checked: "none related", body: "## Purpose\nPalette tokens for the dark theme: background, surface, border and text colors." });
+    expect(out).not.toContain("Similar specs");
+  });
+
+  test("a batch with a draft missing checked runs nothing", () => {
+    const r = raw("spill_batch", { calls: [{ tool: "spill_focus", args: { clear: true } }, { tool: "spill_draft_spec", args: { title: "Z" } }] });
+    expect(r.result.isError).toBe(true);
+    expect(r.result.content[0].text).toContain("missing checked");
+  });
+});
+
+describe("one-message setup (S-62)", () => {
+  const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+  const root = () => mkdtempSync(join(tmpdir(), "spill-setup-"));
+  const files = (r: string) => [".spill/config.json", ".spill/SPILL.md", "CLAUDE.md"].map((f) => readFileSync(join(r, f), "utf8"));
+
+  test("an empty folder gets every file, and a second run changes nothing", () => {
+    const r = root();
+    expect(setupFiles(r).length).toBe(3);
+    expect(existsSync(join(r, ".mcp.json"))).toBe(false);
+    const s = new Store(join(r, ".spill"));
+    expect(s.config().project).toBe(r.split("/").pop()!);
+    expect(new Board(s, "claude").blank()).toBe(true);
+    const before = files(r);
+    expect(before[2]).toContain("spill help");
+    expect(setupFiles(r)).toEqual([]);
+    expect(files(r)).toEqual(before);
+    mkdirSync(join(r, "src"));
+    expect(setupRoot(join(r, "src"))).toBe(r);
+  });
+
+  test("existing files keep their content; an old spill server entry goes and the others stay (S-70)", () => {
+    const r = root();
+    writeFileSync(join(r, ".mcp.json"), JSON.stringify({ mcpServers: { other: { command: "x" }, spill: { command: "spill", args: ["mcp"] } }, keep: 1 }));
+    writeFileSync(join(r, "AGENTS.md"), "# Mine\nRules.");
+    expect(setupFiles(r).join()).toContain("Removed the old spill entry from .mcp.json");
+    const m = JSON.parse(readFileSync(join(r, ".mcp.json"), "utf8"));
+    expect(m.keep).toBe(1);
+    expect(m.mcpServers.other).toEqual({ command: "x" });
+    expect(m.mcpServers.spill).toBeUndefined();
+    expect(setupFiles(r).join()).not.toContain(".mcp.json");
+    expect(readFileSync(join(r, "AGENTS.md"), "utf8")).toStartWith("# Mine\nRules.\n\n## Specs live in Spill");
+    expect(existsSync(join(r, "CLAUDE.md"))).toBe(false);
+    // A file that is not valid JSON is left alone.
+    const bad = root();
+    writeFileSync(join(bad, ".mcp.json"), "{ // mine\n}");
+    expect(setupFiles(bad).join()).not.toContain(".mcp.json");
+    expect(readFileSync(join(bad, ".mcp.json"), "utf8")).toBe("{ // mine\n}");
+  });
+
+  test("spill setup says what to do next: the inbox, and how to have Spill run an agent", () => {
+    const r = root();
+    const p = Bun.spawnSync([process.execPath, CLI, "setup", "--no-open"], { cwd: r, env: process.env });
+    const out = p.stdout.toString();
+    expect(p.exitCode).toBe(0);
+    expect(out).toContain("Spill does not run this session");
+    expect(out).toContain("spill agent add");
+    expect(out).not.toContain("spill wait");
+    expect(out).toContain("Never ask the user to start a new session");
+    expect(setupNext(true, { SPILL_AGENT: "claude" })).toContain("Spill runs you (agent claude)");
+  });
+
+  test("spill call runs a tool as the agent, refuses what the server refuses, and reads stdin", async () => {
+    const id = claude.draftSpec({ title: "Call", section: "SEC-1" }).id;
+    expect((await callTool(store, "spill_comment", [JSON.stringify({ id, text: "From the shell" })])).ok).toBe(true);
+    expect(store.events().at(-1)).toMatchObject({ actor: "claude", action: "comment", card: id });
+    const no = await callTool(store, "spill_set_status", [JSON.stringify({ id, status: "queued" })]);
+    expect(no.ok).toBe(false);
+    expect(store.get(id).status).toBe("draft");
+    expect((await callTool(store, "spill_nope", ["{}"])).text).toContain("No tool spill_nope");
+    expect((await callTool(store, "spill_get", ["{oops"])).text).toContain("not valid JSON");
+    expect((await callTool(store, undefined)).text).toContain("spill_section");
+    const sh = (args: string[], stdin: string) => Bun.spawnSync([process.execPath, CLI, "call", ...args], { cwd: join(dir, ".."), env: process.env, stdin: Buffer.from(stdin) });
+    const quoted = JSON.stringify({ id, text: "It's \"quoted\"" });
+    expect(sh(["spill_comment", "-"], quoted).exitCode).toBe(0);
+    expect(sh(["spill_comment"], quoted).exitCode).toBe(0);
+    expect(store.get(id).comments.match(/It's "quoted"/g)?.length).toBe(2);
+    expect(sh(["spill_set_status", "-"], JSON.stringify({ id, status: "queued" })).exitCode).toBe(1);
+  });
+
+  test("spill_section creates the next section and logs it", async () => {
+    const r = await callTool(store, "spill_section", [JSON.stringify({ title: "Booking", body: "Lessons and slots." })]);
+    expect(r.text).toContain("Created SEC-2");
+    expect(store.get("SEC-2")).toMatchObject({ kind: "section", title: "Booking", status: "open" });
+    expect(store.events().at(-1)).toMatchObject({ actor: "claude", action: "section", card: "SEC-2", detail: "Booking" });
+    expect(claude.draftSpec({ title: "Slots", section: "SEC-2" }).section).toBe("SEC-2");
+  });
+});
+
+describe("the spill CLI is how agents reach Spill (S-70)", () => {
+  const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+  const sh = (args: string[], stdin = "") => {
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) if (k.startsWith("CLAUDE_CODE_") || k === "CLAUDE_PID") delete env[k];
+    const r = Bun.spawnSync([process.execPath, CLI, ...args], { cwd: join(dir, ".."), env, stdin: Buffer.from(stdin) });
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+  };
+
+  test("flags are typed by the tool's schema", () => {
+    const t = (n: string) => findTool(n)!;
+    expect(parseFlags(t("spill_set_status"), ["--id", "S-3", "--status=active"])).toEqual({ id: "S-3", status: "active" });
+    expect(parseFlags(t("spill_progress"), ["--id", "S-3", "--done", "3,4", "--done", "5"])).toEqual({ id: "S-3", done: [3, 4, 5] });
+    expect(parseFlags(t("spill_focus"), ["--discussing", "S-1,Q-2", "--clear"])).toEqual({ discussing: ["S-1", "Q-2"], clear: true });
+    expect(parseFlags(t("spill_checks"), ["--id", "S-1", "--results", '[{"name":"a","pass":true}]'])).toEqual({ id: "S-1", results: [{ name: "a", pass: true }] });
+    expect(parseFlags(t("spill_design_delete"), ["--spec", "S-1", "--node-ids", "n-1,n-2"])).toEqual({ spec: "S-1", nodeIds: ["n-1", "n-2"] });
+    expect(() => parseFlags(t("spill_comment"), ["--nope", "x"])).toThrow("spill_comment has no --nope. It takes: --id, --text");
+    expect(() => parseFlags(t("spill_comment"), ["--id"])).toThrow("--id needs a value");
+    expect(() => parseFlags(t("spill_progress"), ["--done", "x"])).toThrow("takes a number");
+  });
+
+  test("help lists the tools and says what one takes", () => {
+    expect(toolList()).toContain("spill_checks");
+    const h = toolHelp("checks");
+    expect(h).toStartWith("spill call spill_checks");
+    expect(h).toContain("--id <string>  (required)");
+    expect(h).toContain("--results <object list>");
+    expect(() => toolHelp("spill_nope")).toThrow("No tool spill_nope");
+    expect(sh(["help", "spill_get"]).out).toContain("--id <string>  (required)");
+    expect(sh(["call", "spill_get", "--help"]).out).toContain("--id <string>  (required)");
+    expect(sh(["help", "tools"]).out).toContain("spill_batch");
+  });
+
+  test("a missing required argument fails with its flag, on stderr, with a non-zero exit", () => {
+    const id = claude.draftSpec({ title: "a" }).id;
+    expect(runTool(store, "spill_set_status", { id })).toMatchObject({ ok: false });
+    expect(runTool(store, "spill_set_status", { id }).text).toStartWith("spill_set_status needs --status (see `spill help spill_set_status`)");
+    const r = sh(["call", "spill_set_status", "--id", id]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("needs --status");
+    expect(r.out).toBe("");
+    const ok = sh(["call", "spill_comment", "--id", id, "--text", "It's fine"]);
+    expect(ok.code).toBe(0);
+    expect(store.get(id).comments).toContain("It's fine");
+    expect(sh(["call", "spill_batch", "-"], JSON.stringify({ calls: [{ tool: "spill_comment", args: { id, text: "batched" } }] })).code).toBe(0);
+    expect(store.get(id).comments).toContain("batched");
+  });
+
+  test("a design is drawn and screenshotted through spill, the image saved as a PNG", () => {
+    const id = claude.draftSpec({ title: "a" }).id;
+    const ab = sh(["call", "spill_design_create_artboard", "--spec", id, "--title", "Home", "--styles", '{"width":200,"height":100,"background":"#fff"}']);
+    expect(ab.code).toBe(0);
+    const node = ab.out.match(/ab-\d+/)![0];
+    expect(sh(["call", "spill_design_write_html", "--spec", id, "--target", node, "--mode", "insert-children", "--html", "<div style=\"width:50px;height:50px;background:#000\"></div>"]).code).toBe(0);
+    const shot = sh(["call", "spill_design_screenshot", "--spec", id, "--node", node]);
+    expect(shot.code).toBe(0);
+    const png = shot.out.match(/Image saved to (\S+\.png)/)![1];
+    expect(readFileSync(png).subarray(1, 4).toString()).toBe("PNG");
+  });
+});
+
+test("spill call TOOL @file reads the arguments from a JSON file (S-70)", async () => {
+  const id = claude.draftSpec({ title: "a" }).id;
+  const f = join(dir, "..", "args.json");
+  writeFileSync(f, JSON.stringify({ calls: [{ tool: "spill_comment", args: { id, text: "from a file" } }] }));
+  expect((await callTool(store, "spill_batch", [`@${f}`])).ok).toBe(true);
+  expect(store.get(id).comments).toContain("from a file");
+  expect((await callTool(store, "spill_batch", ["@/nope.json"])).text).toBe("No such file: /nope.json");
+});
+
+describe("no board server: the board over a pipe (S-71)", () => {
+  test("the router answers the board, card actions, params and unknown paths", async () => {
+    const b = boardHandler(store);
+    const get = (p: string, init?: RequestInit) => b.handle(new Request(`spill://localhost${p}`, init));
+    const id = claude.draftSpec({ title: "Pipe" }).id;
+    const board = await (await get("/api/board")).json();
+    expect(board.cards.some((c: any) => c.id === id)).toBe(true);
+    expect((await get(`/api/cards/${id}/build`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(200);
+    expect(store.get(id).status).toBe("queued");
+    expect((await get(`/api/cards/${id}/build`)).status).toBe(405);
+    expect((await get("/api/nope")).status).toBe(404);
+    expect((await get("/api/designs/S-99/feedback")).status).toBe(400);
+    expect((await get(`/api/designs/${id}/feedback`)).status).toBe(200);
+    expect((await get("/app.css")).status).toBe(200);
+    b.close();
+  });
+
+  test("a pipe line gets its answer by id, bodies in base64", async () => {
+    const b = boardHandler(store);
+    const id = claude.draftSpec({ title: "Pipe" }).id;
+    const body = Buffer.from(JSON.stringify({ text: "via the pipe" })).toString("base64");
+    const [rid, status, type, out] = (await answer(b.handle, ["7", "POST", `spill://localhost/api/cards/${id}/comment`, "application/json", body].join("\t"))).split("\t");
+    expect([rid, status, type]).toEqual(["7", "200", "application/json;charset=utf-8"]);
+    expect(JSON.parse(Buffer.from(out, "base64").toString())).toEqual({ ok: true });
+    expect(store.get(id).comments).toContain("via the pipe");
+    expect((await answer(b.handle, "not a request")).split("\t")[1]).toBe("400");
+    b.close();
+  });
+
+  test("spill board-pipe reports ready, answers on stdout and says when the board changes", async () => {
+    const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+    const p = Bun.spawn([process.execPath, CLI, "board-pipe"], { cwd: join(dir, ".."), stdin: "pipe", stdout: "pipe" });
+    const reader = p.stdout.getReader();
+    let buf = "";
+    const next = async (): Promise<string[]> => {
+      while (!buf.includes("\n")) buf += new TextDecoder().decode((await reader.read()).value);
+      const i = buf.indexOf("\n");
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      return line.split("\t");
+    };
+    expect(await next()).toEqual(["event", "ready"]);
+    p.stdin.write("1\tGET\tspill://localhost/api/board\t\t\n");
+    p.stdin.flush();
+    expect((await next()).slice(0, 2)).toEqual(["1", "200"]);
+    claude.draftSpec({ title: "Changed outside" });
+    let ev = await next();
+    while (ev[0] !== "event") ev = await next();
+    expect(ev).toEqual(["event", "change"]);
+    p.stdin.end();
+    expect(await p.exited).toBe(0);
+  });
+});
+
+describe("installing without the repo (S-72)", () => {
+  test("setup writes the bundled rules and config, nothing that points at the install", () => {
+    const root = join(dir, "..", "fresh");
+    mkdirSync(root);
+    setupFiles(root);
+    expect(readFileSync(join(root, ".spill", "SPILL.md"), "utf8")).toBe(readFileSync(join(import.meta.dir, "..", ".spill", "SPILL.md"), "utf8"));
+    expect(JSON.parse(readFileSync(join(root, ".spill", "config.json"), "utf8")).project).toBe("fresh");
+    const all = ["CLAUDE.md", ".spill/SPILL.md", ".spill/config.json"].map((f) => readFileSync(join(root, f), "utf8")).join("\n");
+    expect(all).not.toContain(join(import.meta.dir, ".."));
+  });
+
+  test("spill runs itself from source with bun and cli.ts", () => {
+    expect(COMPILED).toBe(false);
+    expect(selfCommand("waker")).toEqual([process.execPath, join(import.meta.dir, "..", "src", "cli.ts"), "waker"]);
+  });
+});
+
+describe("connected agents (S-74)", () => {
+  const list = () => new Agents(join(dir, "home", ".spill", "agents.json"));
+
+  test("add, list, remove and the default: the first agent connected is the default", () => {
+    const a = list();
+    a.add("claude", ["claude", "-p"]);
+    a.add("local", ["opencode", "run"], "stdin");
+    expect(a.list().map((x) => x.name)).toEqual(["claude", "local"]);
+    expect(a.appDefault()).toBe("claude");
+    a.setDefault("local");
+    expect(a.appDefault()).toBe("local");
+    expect(() => a.setDefault("nope")).toThrow("No agent named nope");
+    a.remove("local");
+    expect(a.appDefault()).toBe("claude");
+    expect(() => a.add("bad name", ["x"])).toThrow();
+    expect(() => a.add("empty", [])).toThrow("Give the command");
+  });
+
+  test("the spec's agent wins, then the project's default, then the app's", () => {
+    const a = list();
+    a.add("claude", ["claude", "-p"]);
+    a.add("codex", ["codex", "exec"]);
+    expect(agentFor(store, undefined, a)?.name).toBe("claude");
+    setProjectDefault(store, "codex", a);
+    expect(projectDefault(store)).toBe("codex");
+    expect(agentFor(store, undefined, a)?.name).toBe("codex");
+    expect(agentFor(store, { agent: "claude" }, a)?.name).toBe("claude");
+    expect(agentFor(store, { agent: "gone" }, a)?.name).toBe("codex");
+    setProjectDefault(store, null, a);
+    expect(agentFor(store, undefined, a)?.name).toBe("claude");
+    expect(() => setProjectDefault(store, "nope", a)).toThrow("connect it first");
+  });
+
+  test("a spec card keeps the agent it names", () => {
+    const id = claude.draftSpec({ title: "x" }).id;
+    const c = store.get(id);
+    store.save({ ...c, agent: "codex" });
+    expect(store.get(id).agent).toBe("codex");
+  });
+
+  test("test reports available when the agent answers, and the error when it does not", async () => {
+    const a = list();
+    a.add("echoer", ["/bin/echo"]);
+    a.add("reader", ["/bin/cat"], "stdin");
+    a.add("failing", ["/bin/sh", "-c", "echo broken >&2; exit 3", "sh"]);
+    a.add("missing", ["/no/such/agent"]);
+    expect((await a.test("echoer")).state).toBe("available");
+    expect((await a.test("reader")).state).toBe("available");
+    const f = await a.test("failing");
+    expect(f).toMatchObject({ state: "not available", error: "broken" });
+    const m = await a.test("missing");
+    expect(m.state).toBe("not available");
+    expect(m.error).toBeTruthy();
+    expect(a.get("failing")?.state).toBe("not available");
+  });
+});
+
+describe("Spill runs the agent (S-75)", () => {
+  const fake = join(import.meta.dir, "fixtures", "fake-agent.sh");
+  const session = join(import.meta.dir, "fixtures", "fake-session.ts");
+  const list = () => new Agents(join(dir, "home", ".spill", "agents.json"));
+  const log = () => join(dir, "prompts.txt");
+  const prompts = () => (existsSync(log()) ? readFileSync(log(), "utf8") : "");
+  const until = async (ok: () => boolean, ms = 8000) => {
+    const end = Date.now() + ms;
+    while (!ok() && Date.now() < end) await Bun.sleep(25);
+    return ok();
+  };
+  const env = (extra: Record<string, string>) => {
+    const old: Record<string, string | undefined> = {};
+    for (const [k, v] of Object.entries(extra)) (old[k] = process.env[k]), (process.env[k] = v);
+    return () => {
+      for (const [k, v] of Object.entries(old)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+    };
+  };
+
+  test("the work prompt names what the user did and says never to wait", () => {
+    const s = claude.draftSpec({ title: "Greeting" });
+    user.build({ id: s.id });
+    const p = workPrompt(store, store.unread());
+    expect(p).toContain(`${s.id} queued "Greeting"`);
+    expect(p).toContain("spill_inbox");
+    expect(p).toContain("Never wait or poll");
+  });
+
+  test("no agent connected: nothing runs", async () => {
+    const r = new Runner(store, { agents: list(), gatherMs: 0 });
+    user.build({ id: claude.draftSpec({ title: "x" }).id });
+    await r.poke();
+    expect(readStatus(store)).toBeNull();
+  });
+
+  test("one run per piece of work: a Build starts the agent, which goes idle after", async () => {
+    const restore = env({ FAKE_LOG: log(), FAKE_READ: "1", SPILL_CLI: join(import.meta.dir, "..", "src", "cli.ts") });
+    try {
+      const a = list();
+      a.add("fake", [fake]);
+      const r = new Runner(store, { agents: a, gatherMs: 0 });
+      const s = claude.draftSpec({ title: "Greeting" });
+      user.build({ id: s.id });
+      await r.poke();
+      expect(await until(() => readStatus(store)?.state === "idle")).toBe(true);
+      expect(prompts()).toContain(`${s.id} queued`);
+      expect(store.unread("fake")).toEqual([]);
+      // Nothing new: no second run.
+      await r.poke();
+      expect(prompts().match(/work for you on the board/g)?.length).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
+  test("an agent that does not read its inbox is not started again for the same work", async () => {
+    const restore = env({ FAKE_LOG: log() });
+    try {
+      const a = list();
+      a.add("fake", [fake]);
+      const r = new Runner(store, { agents: a, gatherMs: 0 });
+      user.build({ id: claude.draftSpec({ title: "x" }).id });
+      await r.poke();
+      await until(() => readStatus(store)?.state === "idle");
+      await r.poke();
+      await Bun.sleep(100);
+      expect(prompts().match(/work for you on the board/g)?.length).toBe(1);
+      // A new action starts it again, with everything unread.
+      user.message("hello");
+      await r.poke();
+      await until(() => prompts().match(/work for you on the board/g)?.length === 2);
+      expect(prompts().match(/work for you on the board/g)?.length).toBe(2);
+    } finally {
+      restore();
+    }
+  });
+
+  test("clicks are gathered into one piece of work", async () => {
+    const restore = env({ FAKE_LOG: log() });
+    try {
+      let t = 0;
+      const a = list();
+      a.add("fake", [fake]);
+      const r = new Runner(store, { agents: a, gatherMs: 3000, now: () => t });
+      user.build({ id: claude.draftSpec({ title: "a" }).id });
+      await r.poke();
+      t = 1000;
+      user.build({ id: claude.draftSpec({ title: "b" }).id });
+      await r.poke();
+      expect(prompts()).toBe("");
+      t = 3500;
+      await r.poke();
+      await until(() => readStatus(store)?.state === "idle");
+      expect(prompts().match(/work for you on the board/g)?.length).toBe(1);
+      expect(prompts()).toContain('"a"');
+      expect(prompts()).toContain('"b"');
+    } finally {
+      restore();
+    }
+  });
+
+  test("a failing agent shows failed with its error; waiting when a question holds the active spec", async () => {
+    const restore = env({ FAKE_LOG: log(), FAKE_FAIL: "1" });
+    try {
+      const a = list();
+      a.add("fake", [fake]);
+      const r = new Runner(store, { agents: a, gatherMs: 0 });
+      user.message("go");
+      await r.poke();
+      expect(await until(() => readStatus(store)?.state === "failed")).toBe(true);
+      expect(readStatus(store)?.error).toBe("not logged in");
+    } finally {
+      restore();
+    }
+    const restore2 = env({ FAKE_LOG: log() });
+    try {
+      const a = list();
+      const s = claude.draftSpec({ title: "x" });
+      user.build({ id: s.id });
+      claude.setStatus({ id: s.id, status: "active" });
+      const q = claude.ask({ title: "Which?", blocks: [s.id] });
+      const r = new Runner(store, { agents: a, gatherMs: 0 });
+      await r.poke();
+      expect(await until(() => readStatus(store)?.state === "waiting")).toBe(true);
+      expect(readStatus(store)).toMatchObject({ spec: s.id, question: q.id });
+    } finally {
+      restore2();
+    }
+  });
+
+  test("Stop ends the current work and shows it stopped", async () => {
+    const restore = env({ FAKE_LOG: log(), FAKE_SLEEP: "20" });
+    try {
+      const a = list();
+      a.add("fake", [fake]);
+      const r = new Runner(store, { agents: a, gatherMs: 0 });
+      expect(r.stop()).toBe(false);
+      user.message("go");
+      void r.poke();
+      expect(await until(() => readStatus(store)?.state === "working")).toBe(true);
+      await until(() => prompts().length > 0);
+      expect(r.stop()).toBe(true);
+      expect(await until(() => readStatus(store)?.state === "idle", 3000)).toBe(true);
+      expect(readStatus(store)?.stopped).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  test("a session agent stays open and takes each piece of work as its next message", async () => {
+    const restore = env({ FAKE_LOG: log() });
+    try {
+      const a = list();
+      a.add("sess", ["bun", session], "arg", true);
+      const r = new Runner(store, { agents: a, gatherMs: 0 });
+      user.message("one");
+      await r.poke();
+      expect(readStatus(store)?.state).toBe("idle");
+      user.message("two");
+      await r.poke();
+      expect(readStatus(store)?.state).toBe("idle");
+      const lines = prompts().trim().split("\n");
+      // One process (same pid) got both messages.
+      expect(lines.length).toBe(2);
+      expect(new Set(lines.map((l) => l.split(" ")[0])).size).toBe(1);
+      r.close();
+    } finally {
+      restore();
+    }
+  });
+
+  test("spill agent test talks stream-json to a session agent", async () => {
+    const restore = env({ FAKE_LOG: log() });
+    try {
+      const a = list();
+      a.add("sess", ["bun", session], "arg", true);
+      expect((await a.test("sess")).state).toBe("available");
+    } finally {
+      restore();
+    }
+  });
+
+  test("only one runner hands out work for a board", async () => {
+    const restore = env({ FAKE_LOG: log() });
+    try {
+      const a = list();
+      a.add("fake", [fake]);
+      // Another live process holds the board.
+      const other = Bun.spawn(["sleep", "30"]);
+      writeFileSync(join(dir, "agent.lock"), String(other.pid));
+      const r = new Runner(store, { agents: a, gatherMs: 0 });
+      user.message("go");
+      await r.poke();
+      expect(readStatus(store)).toBeNull();
+      // Once it is gone, this runner takes the board over.
+      other.kill();
+      await other.exited;
+      await r.poke();
+      expect(await until(() => readStatus(store)?.state === "idle")).toBe(true);
+      r.close();
+      expect(existsSync(join(dir, "agent.lock"))).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  test("the inbox's first line says whether Spill runs this agent", () => {
+    expect(inboxLine({ SPILL_AGENT: "claude" })).toContain("Spill runs you (agent claude)");
+    expect(inboxLine({})).toContain("call spill_inbox before each step");
+  });
+});
+
+describe("several agents, a lead and sub-agents (S-76)", () => {
+  const worker = join(import.meta.dir, "fixtures", "fake-worker.sh");
+  const cli = join(import.meta.dir, "..", "src", "cli.ts");
+  const list = () => new Agents(join(dir, "home", ".spill", "agents.json"));
+  const log = () => join(dir, "prompts.txt");
+  const prompts = () => (existsSync(log()) ? readFileSync(log(), "utf8") : "");
+  const until = async (ok: () => boolean, ms = 15000) => {
+    const end = Date.now() + ms;
+    while (!ok() && Date.now() < end) await Bun.sleep(25);
+    return ok();
+  };
+  const as = <T>(agent: string | undefined, f: () => T): T => {
+    const old = process.env.SPILL_AGENT;
+    if (agent) process.env.SPILL_AGENT = agent;
+    else delete process.env.SPILL_AGENT;
+    try {
+      return f();
+    } finally {
+      if (old === undefined) delete process.env.SPILL_AGENT;
+      else process.env.SPILL_AGENT = old;
+    }
+  };
+
+  test("events say which agent acted, and comments are signed with its name", () => {
+    const s = as("codex", () => claude.draftSpec({ title: "x" }));
+    expect(store.events().find((e) => e.card === s.id)?.agent).toBe("codex");
+    as("codex", () => claude.comment({ id: s.id, text: "hi" }));
+    expect(store.get(s.id).comments).toContain("- codex (");
+  });
+
+  test("each agent reads its own inbox, and skips specs given to another agent", () => {
+    const old = process.env.SPILL_AGENTS_FILE;
+    process.env.SPILL_AGENTS_FILE = join(dir, "home", "agents.json");
+    const ag = new Agents();
+    ag.add("lead", ["x"]);
+    ag.add("codex", ["x"]);
+    try {
+      inboxCase();
+    } finally {
+      old === undefined ? delete process.env.SPILL_AGENTS_FILE : (process.env.SPILL_AGENTS_FILE = old);
+    }
+  });
+  const inboxCase = () => {
+    const a = claude.draftSpec({ title: "a" });
+    const b = claude.draftSpec({ title: "b" });
+    as("lead", () => claude.assign({ id: b.id, agent: "codex" }, ["lead", "codex"]));
+    user.build({ id: a.id });
+    user.build({ id: b.id });
+    const lead = as("lead", () => claude.inbox()).map((e) => `${e.card} ${e.action}`);
+    const codex = as("codex", () => claude.inbox()).map((e) => `${e.card} ${e.action}`);
+    expect(lead).toContain(`${a.id} status`);
+    expect(lead).not.toContain(`${b.id} status`);
+    expect(codex).toEqual([`${b.id} assign`, `${b.id} status`]);
+    // The session Spill does not run still reads everything from its own cursor.
+    expect(as(undefined, () => claude.inbox()).length).toBeGreaterThanOrEqual(2);
+  };
+
+  test("one active spec per agent, and only the agent a spec was given to starts it", () => {
+    const a = claude.draftSpec({ title: "a" });
+    const b = claude.draftSpec({ title: "b" });
+    const c = claude.draftSpec({ title: "c" });
+    for (const s of [a, b, c]) user.build({ id: s.id });
+    as("lead", () => claude.assign({ id: b.id, agent: "codex" }, ["lead", "codex"]));
+    as("lead", () => claude.setStatus({ id: a.id, status: "active" }));
+    expect(store.get(a.id).agent).toBe("lead");
+    expect(() => as("lead", () => claude.setStatus({ id: b.id, status: "active" }))).toThrow("assigned to codex");
+    as("codex", () => claude.setStatus({ id: b.id, status: "active" }));
+    expect(() => as("lead", () => claude.setStatus({ id: c.id, status: "active" }))).toThrow("Already 1 active");
+    expect(() => as("lead", () => claude.assign({ id: c.id, agent: "nobody" }, ["lead", "codex"]))).toThrow("No agent named nobody");
+  });
+
+  test("a task goes to its agent, and its result reaches the lead and shows on the spec", () => {
+    const s = claude.draftSpec({ title: "a" });
+    const t = as("lead", () => claude.task({ spec: s.id, agent: "local", text: "Investigate req 1" }, ["lead", "local"]));
+    expect(t).toMatchObject({ id: "T-1", from: "lead", agent: "local", state: "queued" });
+    expect(as("local", () => claude.inbox()).map((e) => e.action)).toEqual(["task"]);
+    expect(() => as("other", () => claude.taskDone({ id: "T-1", result: "x" }))).toThrow("local's task");
+    as("local", () => claude.taskDone({ id: "T-1", result: "req 1 is fine" }));
+    expect(store.tasks()[0]).toMatchObject({ state: "finished", result: "req 1 is fine" });
+    expect(store.get(s.id).comments).toContain("T-1 (local) finished: req 1 is fine");
+    expect(as("lead", () => claude.inbox()).map((e) => e.action)).toEqual(["task_done"]);
+  });
+
+  test("the runner hands a lead's assignment to the other agent, which builds it", async () => {
+    const old = { FAKE_LOG: process.env.FAKE_LOG, SPILL_CLI: process.env.SPILL_CLI };
+    process.env.FAKE_LOG = log();
+    process.env.SPILL_CLI = cli;
+    try {
+      const a = list();
+      a.add("lead", [worker]);
+      a.add("codex", [worker]);
+      const r = new Runner(store, { agents: a, gatherMs: 0 });
+      const s = claude.draftSpec({ title: "Export" });
+      user.build({ id: s.id });
+      as("lead", () => claude.assign({ id: s.id, agent: "codex" }, ["lead", "codex"]));
+      await r.poke();
+      expect(await until(() => store.get(s.id).status === "done")).toBe(true);
+      expect(prompts()).toContain("codex Spill");
+      expect(prompts()).not.toContain("lead Spill");
+      expect(readStatus(store, "codex")?.state).toBe("idle");
+      r.close();
+    } finally {
+      Object.assign(process.env, old);
+    }
+  });
+
+  test("two agents build two specs at the same time, and a task runs on a third", async () => {
+    const old = { FAKE_LOG: process.env.FAKE_LOG, SPILL_CLI: process.env.SPILL_CLI, FAKE_SLEEP: process.env.FAKE_SLEEP, SPILL_AGENTS_FILE: process.env.SPILL_AGENTS_FILE };
+    Object.assign(process.env, { FAKE_LOG: log(), SPILL_CLI: cli, FAKE_SLEEP: "1", SPILL_AGENTS_FILE: join(dir, "home", ".spill", "agents.json") });
+    try {
+      const a = list();
+      a.add("lead", [worker]);
+      a.add("codex", [worker]);
+      a.add("local", [worker]);
+      const r = new Runner(store, { agents: a, gatherMs: 0 });
+      const s1 = claude.draftSpec({ title: "one" });
+      const s2 = claude.draftSpec({ title: "two" });
+      user.build({ id: s1.id });
+      user.build({ id: s2.id });
+      as("lead", () => claude.assign({ id: s2.id, agent: "codex" }, ["lead", "codex", "local"]));
+      as("lead", () => claude.task({ spec: s1.id, agent: "local", text: "Run the checks" }, ["lead", "codex", "local"]));
+      const run = r.poke();
+      expect(await until(() => store.all().filter((c) => c.status === "active").length === 2, 10000)).toBe(true);
+      await run;
+      expect(await until(() => store.get(s1.id).status === "done" && store.get(s2.id).status === "done")).toBe(true);
+      expect(store.tasks()[0]).toMatchObject({ state: "finished", result: "checked by local" });
+      expect(agentsLine(store, a, "lead")).toContain("- lead (you)");
+      r.close();
+    } finally {
+      for (const [k, v] of Object.entries(old)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+    }
+  }, 30000);
+});
+
+describe("a spec's discussion (S-68)", () => {
+  test("the timeline holds comments, questions, the agent's changes and designs, in order", async () => {
+    const s = claude.draftSpec({ title: "Berths", body: "## Purpose\nx\n\n## Requirements\n1. a" });
+    user.comment({ id: s.id, text: "Make it simpler" });
+    const q = claude.ask({ title: "Which tide source?", body: "- A. NOAA\n- B. Manual", blocks: [s.id] });
+    claude.update({ id: s.id, body: "## Purpose\nx\n\n## Requirements\n1. a\n2. b" });
+    claude.comment({ id: s.id, text: "Added req 2" });
+    const status = store.get(s.id).status;
+    const h = boardHandler(store, () => {});
+    const items = await (await h.handle(new Request(`http://x/api/cards/${s.id}/discussion`))).json();
+    expect(items.map((i: any) => i.type)).toEqual(["comment", "question", "change", "comment"]);
+    expect(items[0]).toMatchObject({ actor: "user", text: "Make it simpler" });
+    expect(items[1]).toMatchObject({ id: q.id });
+    expect(items[3]).toMatchObject({ actor: "claude", text: "Added req 2" });
+    // A discussion never moves the spec.
+    expect(store.get(s.id).status).toBe(status);
+    expect((await h.handle(new Request("http://x/api/cards/S-99/discussion"))).status).toBe(404);
+  });
+
+  test("designs show where they were first drawn, unless a sign-off question carries them", async () => {
+    const s = claude.draftSpec({ title: "Window" });
+    new Designs(store).createArtboard({ spec: s.id, title: "One", styles: { width: "400px", height: "300px" } });
+    const h = boardHandler(store, () => {});
+    const get = async () => (await (await h.handle(new Request(`http://x/api/cards/${s.id}/discussion`))).json()).map((i: any) => i.type);
+    expect(await get()).toContain("designs");
+    claude.ask({ title: "Sign off the window", body: "- A. Approve\n- B. Needs changes", blocks: [s.id], design: true });
+    expect(await get()).not.toContain("designs");
+  });
+});
+
+describe("versions and updates (S-69)", () => {
+  const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+  test("spill --version prints the package version", () => {
+    const pkg = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8"));
+    const r = Bun.spawnSync(["bun", CLI, "--version"]);
+    expect(r.stdout.toString().trim()).toBe(pkg.version);
+  });
+
+  test("versions compare part by part", async () => {
+    const { newer } = await import("../src/update");
+    expect(newer("0.0.2", "0.0.1")).toBe(true);
+    expect(newer("0.0.10", "0.0.9")).toBe(true);
+    expect(newer("v1.0.0", "0.9.9")).toBe(true);
+    expect(newer("0.0.1", "0.0.1")).toBe(false);
+    expect(newer("0.0.1", "0.0.2")).toBe(false);
+  });
+
+  test("the update check offers a newer GitHub release, and nothing when there is none", async () => {
+    let tag = "v0.0.2";
+    const srv = Bun.serve({ port: 0, fetch: () => (tag ? Response.json({ tag_name: tag, html_url: "https://example.test/r", body: "notes", assets: [{ name: `Spill-${tag.slice(1)}.zip`, browser_download_url: "https://example.test/z" }] }) : new Response("", { status: 404 })) });
+    const env = { ...process.env, SPILL_RELEASES_URL: `http://localhost:${srv.port}/latest` };
+    // Async: the stand-in server runs in this process and must keep answering.
+    const check = async () => {
+      const p = Bun.spawn(["bun", "-e", `import { checkUpdate } from "${join(import.meta.dir, "..", "src", "update.ts")}"; console.log(JSON.stringify(await checkUpdate("0.0.1")))`], { env, stdout: "pipe" });
+      return (await new Response(p.stdout).text()).trim();
+    };
+    try {
+      expect(JSON.parse(await check())).toEqual({ version: "0.0.2", url: "https://example.test/z", page: "https://example.test/r", notes: "notes" });
+      tag = "v0.0.1";
+      expect(await check()).toBe("null");
+      tag = "";
+      expect(await check()).toBe("null");
+    } finally {
+      srv.stop(true);
+    }
+  });
 });

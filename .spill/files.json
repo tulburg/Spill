@@ -383,6 +383,18 @@
     {
       "path": "test/spill.test.ts",
       "change": "changed"
+    },
+    {
+      "path": "ui/brief-md.ts",
+      "change": "removed"
+    },
+    {
+      "path": "ui/brief-editor.ts",
+      "change": "removed"
+    },
+    {
+      "path": "test/brief-md.test.ts",
+      "change": "removed"
     }
   ],
   "S-29": [
@@ -460,6 +472,506 @@
     },
     {
       "path": "ui/app.css",
+      "change": "changed"
+    },
+    {
+      "path": ".spill/SPILL.md",
+      "change": "changed"
+    },
+    {
+      "path": "test/spill.test.ts",
+      "change": "changed"
+    }
+  ],
+  "S-59": [
+    {
+      "path": "src/wake.ts",
+      "change": "new"
+    },
+    {
+      "path": "src/store.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/cli.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/tools.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/mcp.ts",
+      "change": "changed"
+    },
+    {
+      "path": ".spill/SPILL.md",
+      "change": "changed"
+    },
+    {
+      "path": "README.md",
+      "change": "changed"
+    },
+    {
+      "path": "test/spill.test.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/call.ts",
+      "change": "changed"
+    }
+  ],
+  "S-60": [
+    {
+      "path": "src/wake.ts",
+      "change": "removed"
+    },
+    {
+      "path": "src/store.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/mcp.ts",
+      "change": "changed"
+    },
+    {
+      "path": ".spill/SPILL.md",
+      "change": "changed"
+    },
+    {
+      "path": "test/spill.test.ts",
+      "change": "changed"
+    },
+    {
+      "path": ".gitignore",
+      "change": "new"
+    },
+    {
+      "path": "README.md",
+      "change": "changed"
+    }
+  ],
+  "S-61": [
+    {
+      "path": "src/tools.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/mcp.ts",
+      "change": "changed"
+    },
+    {
+      "path": ".spill/SPILL.md",
+      "change": "changed"
+    },
+    {
+      "path": "test/spill.test.ts",
+      "change": "changed"
+    }
+  ],
+  "S-62": [
+    {
+      "path": "src/setup.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/wake.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/cli.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/mcp.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/tools.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/board.ts",
+      "change": "changed"
+    },
+    {
+      "path": "README.md",
+      "change": "changed"
+    },
+    {
+      "path": ".spill/SPILL.md",
+      "change": "changed"
+    },
+    {
+      "path": "test/spill.test.ts",
+      "change": "changed"
+    }
+  ],
+  "S-70": [
+    {
+      "path": "src/call.ts",
+      "change": "new"
+    },
+    {
+      "path": "src/mcp.ts",
+      "change": "removed"
+    },
+    {
+      "path": "src/cli.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/setup.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/wake.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/tools.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/log.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/board.ts",
+      "change": "changed"
+    },
+    {
+      "path": "test/spill.test.ts",
+      "change": "changed"
+    },
+    {
+      "path": ".spill/SPILL.md",
+      "change": "changed"
+    },
+    {
+      "path": "README.md",
+      "change": "changed"
+    },
+    {
+      "path": "CLAUDE.md",
+      "change": "changed"
+    }
+  ],
+  "S-71": [
+    {
+      "path": "src/pipe.ts",
+      "change": "new"
+    },
+    {
+      "path": "src-tauri/src/board.rs",
+      "change": "new"
+    },
+    {
+      "path": "src/server.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/cli.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src-tauri/src/main.rs",
+      "change": "changed"
+    },
+    {
+      "path": "src-tauri/capabilities/default.json",
+      "change": "changed"
+    },
+    {
+      "path": "ui/main.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/tools.ts",
+      "change": "changed"
+    },
+    {
+      "path": "test/spill.test.ts",
+      "change": "changed"
+    },
+    {
+      "path": "README.md",
+      "change": "changed"
+    },
+    {
+      "path": ".spill/SPILL.md",
+      "change": "changed"
+    },
+    {
+      "path": "CLAUDE.md",
+      "change": "changed"
+    }
+  ],
+  "S-72": [
+    {
+      "path": "src/self.ts",
+      "change": "new"
+    },
+    {
+      "path": "src/compiled.ts",
+      "change": "new"
+    },
+    {
+      "path": "scripts/build-app.sh",
+      "change": "new"
+    },
+    {
+      "path": "src/server.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/setup.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/render.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/wake.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/cli.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src-tauri/src/main.rs",
+      "change": "changed"
+    },
+    {
+      "path": "src-tauri/src/board.rs",
+      "change": "changed"
+    },
+    {
+      "path": "ui/main.ts",
+      "change": "changed"
+    },
+    {
+      "path": "test/spill.test.ts",
+      "change": "changed"
+    },
+    {
+      "path": "README.md",
+      "change": "changed"
+    },
+    {
+      "path": ".gitignore",
+      "change": "changed"
+    }
+  ],
+  "S-74": [
+    {
+      "path": "src/agents.ts",
+      "change": "new"
+    },
+    {
+      "path": "src/cli.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/store.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/server.ts",
+      "change": "changed"
+    },
+    {
+      "path": "test/spill.test.ts",
+      "change": "changed"
+    },
+    {
+      "path": "README.md",
+      "change": "changed"
+    }
+  ],
+  "S-75": [
+    {
+      "path": "src/run.ts",
+      "change": "new"
+    },
+    {
+      "path": "src/agents.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/pipe.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/server.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/cli.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/wake.ts",
+      "change": "changed"
+    },
+    {
+      "path": "ui/main.ts",
+      "change": "changed"
+    },
+    {
+      "path": "ui/app.css",
+      "change": "changed"
+    },
+    {
+      "path": "test/spill.test.ts",
+      "change": "changed"
+    },
+    {
+      "path": "test/fixtures/fake-agent.sh",
+      "change": "new"
+    },
+    {
+      "path": "test/fixtures/fake-session.ts",
+      "change": "new"
+    },
+    {
+      "path": ".spill/SPILL.md",
+      "change": "changed"
+    },
+    {
+      "path": "README.md",
+      "change": "changed"
+    },
+    {
+      "path": "src/setup.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/call.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/tools.ts",
+      "change": "changed"
+    }
+  ],
+  "S-76": [
+    {
+      "path": "src/run.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/store.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/board.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/tools.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/agents.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/server.ts",
+      "change": "changed"
+    },
+    {
+      "path": "ui/main.ts",
+      "change": "changed"
+    },
+    {
+      "path": "ui/app.css",
+      "change": "changed"
+    },
+    {
+      "path": "test/spill.test.ts",
+      "change": "changed"
+    },
+    {
+      "path": "test/fixtures/fake-worker.sh",
+      "change": "new"
+    },
+    {
+      "path": ".spill/SPILL.md",
+      "change": "changed"
+    }
+  ],
+  "S-67": [
+    {
+      "path": "ui/main.ts",
+      "change": "changed"
+    },
+    {
+      "path": "ui/app.css",
+      "change": "changed"
+    },
+    {
+      "path": "src/board.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/store.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/server.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/tools.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/setup.ts",
+      "change": "changed"
+    },
+    {
+      "path": "test/spill.test.ts",
+      "change": "changed"
+    },
+    {
+      "path": "ui/brief-editor.ts",
+      "change": "removed"
+    },
+    {
+      "path": "ui/brief-md.ts",
+      "change": "removed"
+    },
+    {
+      "path": "test/brief-md.test.ts",
+      "change": "removed"
+    },
+    {
+      "path": ".spill/SPILL.md",
+      "change": "changed"
+    },
+    {
+      "path": "README.md",
+      "change": "changed"
+    }
+  ],
+  "S-68": [
+    {
+      "path": "ui/main.ts",
+      "change": "changed"
+    },
+    {
+      "path": "ui/app.css",
+      "change": "changed"
+    },
+    {
+      "path": "src/server.ts",
+      "change": "changed"
+    },
+    {
+      "path": "src/tools.ts",
       "change": "changed"
     },
     {

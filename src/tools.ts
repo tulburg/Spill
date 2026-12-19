@@ -3,6 +3,8 @@ import { Designs, type Artboard } from "./designs";
 import { cut, formatLog, readLog, writeLog } from "./log";
 import { screenshot } from "./render";
 import type { Card, Focus, SpillEvent } from "./store";
+import { inboxLine } from "./wake";
+import { agentsLine } from "./run";
 
 // S-49: ver is a spec's version label ("v3", "v3 new"), shown after its status.
 export function summary(c: Card, ver?: string): string {
@@ -44,6 +46,26 @@ export function focusLine(f: Focus | null): string {
   return `Spotlight: ${parts.filter(Boolean).join("; ")}${f.note ? ` (${f.note})` : ""}`;
 }
 
+// S-61 req 3: specs that share the most words with a new draft (no meaning, just words).
+const COMMON = new Set("that this with from when then than they them their there what which while where will would should could have been were each only into also more most some such your just like make made over very none every other after before about spec specs user card cards board claude shows show same does done".split(" "));
+const words = (t: string) => new Set((t.toLowerCase().match(/[a-z][a-z-]{3,}/g) ?? []).filter((w) => !COMMON.has(w)));
+export function similarSpecs(b: Board, c: Card, limit = 3): Card[] {
+  const mine = words(`${c.title} ${c.title} ${c.body}`);
+  if (!mine.size) return [];
+  return b
+    .board()
+    .filter((x) => x.kind === "spec" && x.id !== c.id && x.status !== "rejected")
+    .map((x) => {
+      const theirs = words(`${x.title} ${x.title} ${x.body}`);
+      const shared = [...mine].filter((w) => theirs.has(w)).length;
+      return { x, shared, score: shared / Math.min(mine.size, theirs.size || 1) };
+    })
+    .filter((r) => r.shared >= 3 && r.score >= 0.25)
+    .sort((p, q) => q.score - p.score)
+    .slice(0, limit)
+    .map((r) => r.x);
+}
+
 const str = { type: "string" };
 const strList = { type: "array", items: { type: "string" } };
 
@@ -74,7 +96,7 @@ export const TOOLS: Tool[] = [
     name: "spill_board",
     description: "Summary of every card on the board: id, status, version (specs: v2, or \"v3 new\" when a newer version waits for the user's Build), title, section.",
     inputSchema: { type: "object", properties: {} },
-    run: (b) => [rejectionLine(b), focusLine(b.focus()), "", b.board().map((c) => summary(c, c.kind === "spec" ? b.versionLabel(c) : undefined)).join("\n") || (b.blank() ? "Blank board: waiting for the project brief. Ask the user to write it in Spill, and draft nothing until it arrives." : "The board is empty.")].filter((l) => l !== null).join("\n"),
+    run: (b) => [rejectionLine(b), focusLine(b.focus()), "", b.board().map((c) => summary(c, c.kind === "spec" ? b.versionLabel(c) : undefined)).join("\n") || (b.blank() ? "Blank board: waiting for the user's first message. Ask the user to describe the project in Spill's chat box, and draft nothing until it arrives." : "No cards yet: build the board from the user's first message (in spill_inbox): sections, specs in draft, and questions for what it leaves open.")].filter((l) => l !== null).join("\n"),
   },
   {
     name: "spill_get",
@@ -113,14 +135,36 @@ export const TOOLS: Tool[] = [
     run: (b, a) => `Created ${summary(b.ask(a))}`,
   },
   {
+    name: "spill_section",
+    description: "Create a section (SEC-n), a group on the canvas for a feature or area, such as \"Booking\" or \"Payments\". body is one line on what belongs in it. Make the sections first when you build a board from the first message, then pass each one's id as section on its specs and questions.",
+    inputSchema: { type: "object", properties: { title: str, body: str }, required: ["title"] },
+    run: (b, a) => `Created ${summary(b.section(a))}`,
+  },
+  {
     name: "spill_draft_spec",
-    description: "Create an S-n spec in draft. Body sections: Purpose, Requirements (numbered, testable), Out of scope, Acceptance checks. Keep each spec small enough to build and check as one piece; when one grows too large (at any point before done), ask to split it and draft the parts with depends_on the original. To branch from a done spec (an update too big for it that does not replace it), pass follows: the new spec is linked to it and drawn next to it.",
+    description: "Create an S-n spec in draft. Before drafting, check whether the change belongs on an existing spec (any status, done included): update that spec, branch from a done one with follows, add a part with depends_on, or draft a new spec only when none fits (S-61). checked is required: the related spec ids you looked at with one line on why this is still a new spec, or \"none related\"; it becomes the card's first comment. The reply lists the existing specs that share the most words with the draft. Body sections: Purpose, Requirements (numbered, testable), Out of scope, Acceptance checks. Keep each spec small enough to build and check as one piece; when one grows too large (at any point before done), ask to split it and draft the parts with depends_on the original. To branch from a done spec (an update too big for it that does not replace it), pass follows: the new spec is linked to it and drawn next to it.",
     inputSchema: {
       type: "object",
-      properties: { title: str, body: str, section: str, depends_on: { ...strList, description: "Parent spec IDs: this spec is a part of them and is drawn under them. Not for order or prerequisites." }, follows: { ...str, description: "A done spec this one branches from" } },
-      required: ["title"],
+      properties: {
+        title: str,
+        body: str,
+        section: str,
+        checked: { ...str, description: "The related specs you checked (ids) and why this is still a new spec, or \"none related\"" },
+        depends_on: { ...strList, description: "Parent spec IDs: this spec is a part of them and is drawn under them. Not for order or prerequisites." },
+        follows: { ...str, description: "A done spec this one branches from" },
+      },
+      required: ["title", "checked"],
     },
-    run: (b, a) => `Created ${summary(b.draftSpec(a))}`,
+    run: (b, a) => {
+      // S-61 req 2: the check happens before drafting, so it can't be skipped.
+      if (typeof a.checked !== "string" || !a.checked.trim())
+        throw new Error('Pass checked: before drafting, look for an existing spec this change belongs on (any status, done included) and name the ones you checked with why this is still a new spec, or "none related" (S-61).');
+      const c = b.draftSpec(a);
+      b.comment({ id: c.id, text: `Checked before drafting: ${a.checked.trim()}` });
+      const near = similarSpecs(b, c);
+      const tail = near.length ? `\nSimilar specs:\n${near.map((x) => `  ${summary(x)}`).join("\n")}\nIf this change belongs on one of these, update it instead and propose deleting this draft.` : "";
+      return `Created ${summary(c)}${tail}`;
+    },
   },
   {
     name: "spill_update",
@@ -150,7 +194,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "spill_comment",
-    description: 'Add a comment to a card\'s thread. On an active spec, "Req 2 done" or "Reqs 1-3 done" moves its progress bar.',
+    description: 'Add a comment to a card\'s thread. On a spec this is its discussion (S-68): the user writes to you in the spec\'s discussion window, which reaches your inbox as a comment on that spec, and you answer there with spill_comment on the same spec. On an active spec, "Req 2 done" or "Reqs 1-3 done" moves its progress bar.',
     inputSchema: { type: "object", properties: { id: str, text: str }, required: ["id", "text"] },
     run: (b, a) => {
       const c = b.comment(a);
@@ -227,6 +271,47 @@ export const TOOLS: Tool[] = [
       return r.length ? r.map((x) => `${x.card.id} ${x.card.title}\n  rejected ${x.at.slice(0, 16).replace("T", " ")}: ${x.reason || "(no reason)"}`).join("\n") : "No rejections waiting.";
     },
   },
+  // S-76: several agents on one board.
+  {
+    name: "spill_agents",
+    description:
+      "The agents connected to Spill and what each is doing now (working, waiting, idle, failed). Information for you, the main agent: you can give one of them a spec (spill_assign) or a smaller task (spill_task).",
+    inputSchema: { type: "object", properties: {} },
+    run: (b) => agentsLine(b.store),
+  },
+  {
+    name: "spill_assign",
+    description:
+      "Give a spec to another connected agent: it becomes that agent's work, Spill starts it, and only it can set the spec active. Use it when you lead and another agent should build a spec.",
+    inputSchema: { type: "object", properties: { id: { ...str, description: "The spec (S-n)" }, agent: { ...str, description: "A connected agent's name (spill_agents lists them)" } }, required: ["id", "agent"] },
+    run: (b, a) => {
+      const c = b.assign(a);
+      return `Assigned ${c.id} to ${c.agent}; Spill hands it to ${c.agent} now`;
+    },
+  },
+  {
+    name: "spill_task",
+    description:
+      "Launch another connected agent on a smaller task under a spec: fix or investigate one requirement, run a check. Spill starts that agent with the task; its result comes back to your inbox and shows on the spec.",
+    inputSchema: {
+      type: "object",
+      properties: { spec: { ...str, description: "The spec (S-n) the task comes from" }, agent: { ...str, description: "A connected agent's name" }, text: { ...str, description: "What to do, in one or two sentences, with what to report back" } },
+      required: ["spec", "agent", "text"],
+    },
+    run: (b, a) => {
+      const t = b.task(a);
+      return `Created ${t.id} for ${t.agent} under ${t.spec}; its result will reach your inbox`;
+    },
+  },
+  {
+    name: "spill_task_done",
+    description: "Report the result of a task another agent gave you (T-n): what you found or did. Pass failed: true when you could not do it, with why.",
+    inputSchema: { type: "object", properties: { id: { ...str, description: "The task (T-n)" }, result: str, failed: { type: "boolean" } }, required: ["id", "result"] },
+    run: (b, a) => {
+      const t = b.taskDone(a);
+      return `${t.id} ${t.state}; ${t.from} gets the result`;
+    },
+  },
   {
     name: "spill_focus",
     description:
@@ -293,13 +378,14 @@ export const TOOLS: Tool[] = [
   {
     name: "spill_inbox",
     description:
-      'What the user changed since your last inbox call: Build presses ("-> queued": start that spec), ready notes (actor "auto", action "ready": a spec was settled and its Build is enabled; not a go), rejections, reverts (status lines ending "(reverted)": stop work), answers, redirects (action "redirect": the user answered in their own words; record it, drop the question, or rewrite it, depending on what they said), comments (including "Fix failing check: <name>" requests), update requests on done specs (action "update_request": decide whether it fits the spec as written, needs a question, needs the spec updated and re-approved, or is too big), new questions, board-level messages (answer those with spill_reply; files the user attached are listed as "[attached: path, ...]", read them), and the project brief (action "brief": "Project brief: path" is the first one, build the board from it; "Project brief changed: path" comes with the diff and the files added or removed, bring the board in line with it). Call at the start of every session and between steps.',
+      'What the user changed since your last inbox call: Build presses ("-> queued": start that spec), ready notes (actor "auto", action "ready": a spec was settled and its Build is enabled; not a go), rejections, reverts (status lines ending "(reverted)": stop work), answers, redirects (action "redirect": the user answered in their own words; record it, drop the question, or rewrite it, depending on what they said), comments (including "Fix failing check: <name>" requests), update requests on done specs (action "update_request": decide whether it fits the spec as written, needs a question, needs the spec updated and re-approved, or is too big), new questions, board-level messages (answer those with spill_reply; files the user attached are listed as "[attached: path, ...]", read them) (the first message on a board with no cards describes the project: build the board from it). Call at the start of every session and between steps.',
     inputSchema: { type: "object", properties: {} },
     run: (b) => {
       const events = b.inbox();
       const body = events.length ? events.map(event).join("\n") : "Nothing new from the user.";
       const r = rejectionLine(b);
-      return r ? `${r}\n\n${body}` : body;
+      // S-75: the first line says whether Spill runs this agent.
+      return [inboxLine(), r, body].filter(Boolean).join("\n\n");
     },
   },
   // S-44: design tools, named and shaped after OpenDraw's MCP tools.
@@ -307,7 +393,7 @@ export const TOOLS: Tool[] = [
   {
     name: "spill_batch",
     description:
-      "Run several Spill tool calls in one turn, in order, through the same code as calling them one by one (S-56). calls: [{tool, args}], 1 to 50, any Spill tool except spill_batch and spill_design_screenshot. Every tool name and required argument is checked first; if any is wrong nothing runs. It stops at the first call that fails: calls before it stay done, and the reply lists each call's reply, the error, and the calls that did not run. Use it for board calls that go together: starting a build (spill_get, set active, progress steps, focus), finishing one (checks, files, comment, set done, focus), drafting from a brief (specs, questions, links, focus, reply), reorganizing (unlink and link), and design notes (one spill_design_reply each).",
+      "Run several Spill tool calls in one turn, in order, through the same code as calling them one by one (S-56). calls: [{tool, args}], 1 to 50, any Spill tool except spill_batch and spill_design_screenshot. Every tool name and required argument is checked first; if any is wrong nothing runs. It stops at the first call that fails: calls before it stay done, and the reply lists each call's reply, the error, and the calls that did not run. Use it for board calls that go together: starting a build (spill_get, set active, progress steps, focus), finishing one (checks, files, comment, set done, focus), drafting a board from the first message (specs, questions, links, focus, reply), reorganizing (unlink and link), and design notes (one spill_design_reply each).",
     inputSchema: {
       type: "object",
       properties: {
@@ -323,7 +409,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "spill_logs",
-    description: "The project's diagnostic log (S-54): failed board requests, failed MCP tool calls, errors in the board page, clicks on disabled buttons with the reason, and the board server's output in the app. Read it when the user reports something that did not work. Newest last.",
+    description: "The project's diagnostic log (S-54): failed board requests, failed tool calls, errors in the board page, clicks on disabled buttons with the reason, and the board server's output in the app. Read it when the user reports something that did not work. Newest last.",
     inputSchema: { type: "object", properties: { limit: { type: "number", description: "Last n entries (default 50)" }, level: { type: "string", enum: ["error", "warn", "info"], description: "Only entries of this level" } } },
     run: (b, a) => readLog(b.store, { limit: a.limit ?? 50, level: a.level }).map(formatLog).join("\n") || "The log is empty.",
   },
@@ -353,14 +439,14 @@ function runBatch(b: Board, calls: unknown): string | { content: object[]; isErr
   const out: string[] = [];
   for (const [i, { tool, args }] of runs.entries()) {
     try {
-      // A fresh Board per call, as the server gives each call on its own.
+      // A fresh Board per call, as each call on its own gets.
       const r = tool.run(new Board(b.store, b.actor), args);
       const text = typeof r === "string" ? r : r.content.map((x: any) => (x.type === "text" ? x.text : `[${x.type}]`)).join("\n");
       out.push(`${i + 1}. ${tool.name}: ${text}`);
     } catch (e) {
       // Req 3: logged as the call would be on its own (S-54), then the rest is skipped.
       const msg = (e as Error).message;
-      writeLog(b.store, { source: "mcp", level: "error", what: tool.name, card: typeof args.id === "string" ? args.id : typeof args.spec === "string" ? args.spec : undefined, message: `${msg} (arguments: ${JSON.stringify(cut(args))}; in spill_batch, call ${i + 1})` });
+      writeLog(b.store, { source: "agent", level: "error", what: tool.name, card: typeof args.id === "string" ? args.id : typeof args.spec === "string" ? args.spec : undefined, message: `${msg} (arguments: ${JSON.stringify(cut(args))}; in spill_batch, call ${i + 1})` });
       out.push(`${i + 1}. ${tool.name} failed: ${msg}`);
       const rest = runs.slice(i + 1).map((r, j) => `${i + j + 2}. ${r.tool.name}`);
       if (rest.length) out.push(`Not run: ${rest.join(", ")}`);

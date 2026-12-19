@@ -1,5 +1,5 @@
 {
-  "next": 140,
+  "next": 270,
   "artboards": [
     {
       "id": "ab-1",
@@ -8,6 +8,24 @@
       "width": "1280px",
       "height": "760px",
       "created": "2026-12-02T09:35:39.636Z",
+      "status": "waiting"
+    },
+    {
+      "id": "ab-140",
+      "title": "Brief with headings and lists (v5)",
+      "variant": "",
+      "width": "800px",
+      "height": "680px",
+      "created": "2026-12-02T17:21:59.764Z",
+      "status": "waiting"
+    },
+    {
+      "id": "ab-219",
+      "title": "Brief window comparing v1 with v3 (v6)",
+      "variant": "",
+      "width": "800px",
+      "height": "700px",
+      "created": "2026-12-11T21:47:34.558Z",
       "status": "waiting"
     }
   ]

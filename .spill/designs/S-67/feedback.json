@@ -1,0 +1,44 @@
+{
+  "next": 3,
+  "nextNote": 1,
+  "pins": [
+    {
+      "n": 1,
+      "artboard": "ab-1",
+      "x": 649,
+      "y": 276,
+      "text": "remove this",
+      "at": "2026-12-19T09:44:27.183Z",
+      "replies": [
+        {
+          "by": "claude",
+          "text": "Removed the heading \"What are we building?\".",
+          "at": "2026-12-19T09:47:53.612Z"
+        }
+      ],
+      "resolved": "2026-12-19T09:47:53.612Z"
+    },
+    {
+      "n": 2,
+      "artboard": "ab-1",
+      "x": 757,
+      "y": 304,
+      "text": "remove this as well",
+      "at": "2026-12-19T09:44:34.089Z",
+      "replies": [
+        {
+          "by": "claude",
+          "text": "Removed the line under it too. The blank project now shows only the chat box, centered, with its placeholder.",
+          "at": "2026-12-19T09:47:53.612Z"
+        }
+      ],
+      "resolved": "2026-12-19T09:47:53.612Z"
+    }
+  ],
+  "notes": [],
+  "reviews": {},
+  "chosen": {
+    "variant": "",
+    "at": "2026-12-19T10:00:28.182Z"
+  }
+}

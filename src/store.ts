@@ -21,6 +21,8 @@ export interface Card {
   select?: "multi";
   // S-29: questions only; a design approval question. Answer A approves the spec it blocks.
   design?: true;
+  // S-74: specs only; the agent this spec goes to instead of the default.
+  agent?: string;
   // Text between the front matter and the "## Comments" heading, kept verbatim.
   body: string;
   // Text after the "## Comments" heading, kept verbatim.
@@ -35,6 +37,22 @@ export interface SpillEvent {
   detail?: string;
   // S-30: board messages only; the time of the thread's first message.
   thread?: string;
+  // S-76: the connected agent that did it (actor "claude"), and the agent it is addressed to
+  // (an assignment, a task, a task's result).
+  agent?: string;
+  to?: string;
+}
+
+// S-76: a smaller piece of work a lead agent handed to another agent, under a spec.
+export interface Task {
+  id: string;
+  spec: string;
+  agent: string;
+  from: string;
+  text: string;
+  state: "queued" | "working" | "finished" | "failed";
+  result?: string;
+  at: string;
 }
 
 export const PREFIX: Record<Kind, string> = { spec: "S", question: "Q", decision: "D", section: "SEC" };
@@ -96,6 +114,7 @@ export function parseCard(text: string): Card {
     links,
     ...(fields.select === "multi" ? { select: "multi" as const } : {}),
     ...(fields.design === "true" ? { design: true as const } : {}),
+    ...(fields.agent ? { agent: fields.agent } : {}),
     body,
     comments,
   };
@@ -113,28 +132,12 @@ export function formatCard(c: Card): string {
     `section: ${formatValue(c.section)}`,
     ...(c.select ? [`select: ${c.select}`] : []),
     ...(c.design ? ["design: true"] : []),
+    ...(c.agent ? [`agent: ${formatValue(c.agent)}`] : []),
     links,
   ].join("\n");
   let body = c.body;
   if (body && !body.endsWith("\n")) body += "\n";
   return `---\n${fm}\n---\n${body}## Comments\n${c.comments}`;
-}
-
-// S-55: the project brief: Markdown text and the absolute paths of its attached files.
-export interface Brief {
-  text: string;
-  files: string[];
-}
-const BRIEF_MARK = "<!-- spill: attachments -->";
-export function briefFile(b: Brief): string {
-  const text = b.text.trimEnd();
-  return b.files.length ? `${text}\n\n${BRIEF_MARK}\n## Attachments\n${b.files.map((f) => `- ${f}`).join("\n")}\n` : `${text}\n`;
-}
-export function parseBrief(raw: string): Brief {
-  const i = raw.indexOf(BRIEF_MARK);
-  if (i < 0) return { text: raw.trimEnd(), files: [] };
-  const files = raw.slice(i + BRIEF_MARK.length).split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2).trim());
-  return { text: raw.slice(0, i).trimEnd(), files };
 }
 
 export interface Config {
@@ -185,7 +188,12 @@ export interface CheckRun {
 interface State {
   highest: Record<string, number>;
   inboxCursor: number;
+  // S-76: each connected agent reads its own inbox; inboxCursor is the session Spill does not run.
+  agentCursors?: Record<string, number>;
 }
+
+// S-76: which agent this process is, when Spill runs it.
+export const currentAgent = (): string | undefined => process.env.SPILL_AGENT || undefined;
 
 export class Store {
   readonly dir: string;
@@ -217,7 +225,7 @@ export class Store {
   private state(): State {
     const p = join(this.dir, "state.json");
     const s = existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : {};
-    return { highest: s.highest ?? {}, inboxCursor: s.inboxCursor ?? 0 };
+    return { highest: s.highest ?? {}, inboxCursor: s.inboxCursor ?? 0, ...(s.agentCursors ? { agentCursors: s.agentCursors } : {}) };
   }
 
   private saveState(s: State): void {
@@ -277,7 +285,8 @@ export class Store {
   }
 
   log(e: Omit<SpillEvent, "at">): void {
-    const line: SpillEvent = { at: new Date().toISOString(), ...e };
+    const agent = e.actor === "claude" ? (e.agent ?? currentAgent()) : undefined;
+    const line: SpillEvent = { at: new Date().toISOString(), ...e, ...(agent ? { agent } : {}) };
     appendFileSync(join(this.dir, "events.jsonl"), JSON.stringify(line) + "\n");
   }
 
@@ -352,34 +361,6 @@ export class Store {
     writeFileSync(join(this.dir, "checks.json"), JSON.stringify(all, null, 2) + "\n");
   }
 
-  // S-55: the project brief. BRIEF.md holds the text, then its attachment paths after a marker line.
-  get briefPath(): string {
-    return join(this.dir, "BRIEF.md");
-  }
-  brief(): Brief | null {
-    if (!existsSync(this.briefPath)) return null;
-    return parseBrief(readFileSync(this.briefPath, "utf8"));
-  }
-  // The previous brief is kept under .spill/briefs/<time>.md before it is overwritten.
-  saveBrief(b: Brief): void {
-    if (existsSync(this.briefPath)) {
-      const dir = join(this.dir, "briefs");
-      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}.md`), readFileSync(this.briefPath));
-    }
-    writeFileSync(this.briefPath, briefFile(b));
-  }
-  // An unsent brief, saved as the user types so it survives quitting.
-  briefDraft(): Brief | null {
-    const f = join(this.dir, "brief-draft.md");
-    return existsSync(f) ? parseBrief(readFileSync(f, "utf8")) : null;
-  }
-  saveBriefDraft(b: Brief | null): void {
-    const f = join(this.dir, "brief-draft.md");
-    if (b) writeFileSync(f, briefFile(b));
-    else if (existsSync(f)) rmSync(f);
-  }
-
   // S-8: a file sent with a message, saved under .spill/attachments/. Returns its absolute path.
   saveAttachment(name: string, bytes: Uint8Array): string {
     const dir = join(this.dir, "attachments");
@@ -408,13 +389,55 @@ export class Store {
     return all.slice(cursor).some((e) => e.actor === "claude" && e.action !== "focus" && !e.action.startsWith("steps_") && !(e.action === "reply" && (e.thread ?? thread) !== thread)) ? null : "working";
   }
 
-  // User and auto-approval events since the last call, then advance the cursor.
-  takeInbox(): SpillEvent[] {
-    const all = this.events();
+  // S-60: where an inbox reading stands (an index into events()); S-76: per agent when Spill runs it.
+  inboxCursor(agent = currentAgent()): number {
     const s = this.state();
-    const fresh = all.slice(s.inboxCursor).filter((e) => e.actor !== "claude");
-    s.inboxCursor = all.length;
+    return agent ? (s.agentCursors?.[agent] ?? s.inboxCursor) : s.inboxCursor;
+  }
+
+  // S-76: whether an event is this reader's work. The user's actions go to everyone, except those
+  // about a spec another agent was given (or a question that holds one); work addressed to an agent
+  // (an assignment, a task, a task's result) goes to that agent only.
+  // Actions about cards no agent was given go to the default agent (def) only.
+  forReader(e: SpillEvent, agent = currentAgent(), def?: string): boolean {
+    if (e.to) return e.to === agent;
+    if (e.actor === "claude") return false;
+    if (!agent) return true;
+    const owner = this.ownerOf(e.card);
+    return owner ? owner === agent : !def || def === agent;
+  }
+
+  // The agent a card's work belongs to: a spec's agent, or the agent of the spec a question holds.
+  ownerOf(id: string): string | undefined {
+    if (!id || id === "-" || !this.has(id)) return undefined;
+    const c = this.get(id);
+    if (c.kind === "spec") return c.agent;
+    if (c.kind === "question") for (const l of c.links) if (l.type === "blocks" && this.has(l.target) && this.get(l.target).agent) return this.get(l.target).agent;
+    return undefined;
+  }
+
+  // S-59: the events takeInbox would return, without advancing the cursor.
+  unread(agent = currentAgent(), def?: string): SpillEvent[] {
+    return this.events().slice(this.inboxCursor(agent)).filter((e) => this.forReader(e, agent, def));
+  }
+
+  // User and auto-approval events since the last call, then advance the cursor.
+  takeInbox(agent = currentAgent(), def?: string): SpillEvent[] {
+    const all = this.events();
+    const fresh = all.slice(this.inboxCursor(agent)).filter((e) => this.forReader(e, agent, def));
+    const s = this.state();
+    if (agent) s.agentCursors = { ...s.agentCursors, [agent]: all.length };
+    else s.inboxCursor = all.length;
     this.saveState(s);
     return fresh;
+  }
+
+  // S-76: tasks lead agents handed to other agents.
+  tasks(): Task[] {
+    const p = join(this.dir, "tasks.json");
+    return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : [];
+  }
+  saveTasks(t: Task[]): void {
+    writeFileSync(join(this.dir, "tasks.json"), `${JSON.stringify(t, null, 2)}\n`);
   }
 }

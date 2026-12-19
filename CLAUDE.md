@@ -1,6 +1,6 @@
 # Spill
 
-Spill is a visual control center for a project's specs. It shows every question, spec, and decision as a card on a canvas, colored by status, so the user can see what is open, approved, being discussed, and being worked on. Claude reads and writes the board through the Spill MCP server, which this repo also builds. Spill dogfoods its own protocol: section 4 applies here too, using the file fallback until the app exists.
+Spill is a visual control center for a project's specs. It shows every question, spec, and decision as a card on a canvas, colored by status, so the user can see what is open, approved, being discussed, and being worked on. Claude reads and writes the board with the `spill` command (`spill call`), which this repo also builds. Spill dogfoods its own protocol: section 4 applies here too.
 
 ---
 
@@ -27,8 +27,8 @@ Prose (chat replies, commit messages, PR text, markdown, comments):
 - Match the style of the code you're editing.
 - Verify a change by running it (tests, the app, the browser), not by reading it.
 - UI design changes are drawn first, then built. Spec designs are drawn and reviewed in Spill itself, owned by the spec (D-31, S-42); Paper and OpenDraw are no longer used for them. Draw them with the spill_design tools on the spec.
-- Test Build and Reject on a copy of the board (`.spill/` copied to a scratch folder, served on
-  another port), never on the real board.
+- Test Build and Reject on a copy of the board (`.spill/` copied to a scratch folder, opened in a
+  separate test app with its own HOME), never on the real board.
 
 ## 4. Specs live in Spill
 
@@ -59,5 +59,5 @@ The short version:
   question for the same thing.
 - **Never build or reject your own cards.** Only the user moves a card to `queued` or `rejected`
   (the board marks a settled spec ready and finishes overviews whose children are done; that is not you).
-- If the Spill MCP server is not connected, use the file fallback in `.spill/` described in
-  `SPILL.md`, and say so once.
+- Reach the board with `spill call TOOL --flag value` from the project folder (`spill help tools`
+  lists the tools, `spill help TOOL` gives a tool's flags); see section 2 of `SPILL.md`.

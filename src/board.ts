@@ -1,3 +1,5 @@
+import { Agents, agentFor } from "./agents";
+import { type Task, currentAgent } from "./store";
 import { Designs } from "./designs";
 import { type DiffLine, lineDiff } from "./diff";
 import { type Actor, type Card, type CheckRun, type FileEntry, type Focus, type TodoList, type Kind, Store, type Version, kindOf } from "./store";
@@ -15,7 +17,7 @@ export function reqProgress(c: Card): { done: number; total: number } {
   const total = m ? (m[1].match(/^\d+\./gm) ?? []).length : 0;
   const done = new Set<number>();
   for (const line of c.comments.split("\n")) {
-    if (!line.startsWith("- Claude")) continue;
+    if (!line.startsWith("- ") || line.startsWith("- User")) continue;
     for (const r of line.matchAll(/\bReq(?:uirement)?s?\s+((?:\d+(?:\s*-\s*\d+)?(?:\s*,\s*|\s+and\s+)?)+)\s+done/gi))
       for (const part of r[1].match(/\d+(?:\s*-\s*\d+)?/g) ?? []) {
         const [a, b = a] = part.split("-").map((x) => +x.trim());
@@ -33,7 +35,7 @@ function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-// All board operations. Claude reaches these through MCP tools, the user through the CLI.
+// All board operations. Agents reach these through `spill call`, the user through the app and the CLI.
 export class Board {
   constructor(
     readonly store: Store,
@@ -41,7 +43,8 @@ export class Board {
   ) {}
 
   private who(): string {
-    return this.actor === "user" ? "User" : "Claude";
+    // S-76: an agent Spill runs signs with its own name.
+    return this.actor === "user" ? "User" : (currentAgent() ?? "Claude");
   }
 
   private addComment(card: Card, text: string, who = this.who()): void {
@@ -111,6 +114,14 @@ export class Board {
     this.store.save(q);
     this.store.log({ actor: this.actor, action: "ask", card: q.id, detail: q.title });
     return q;
+  }
+
+  // S-62 req 7: a group on the canvas, with one line on what belongs in it.
+  section(args: { title: string; body?: string }): Card {
+    const s = this.create("section", args.title, args.body ?? "", "open");
+    this.store.save(s);
+    this.store.log({ actor: this.actor, action: "section", card: s.id, detail: s.title });
+    return s;
   }
 
   draftSpec(args: { title: string; body?: string; section?: string; depends_on?: string[]; follows?: string }): Card {
@@ -186,7 +197,10 @@ export class Board {
     // S-29 v2 (D-45): approving and queueing are one press, Build.
     if (card.kind === "spec" && (args.status === "approved" || args.status === "queued")) return this.build({ id: card.id, note: args.note });
     if (args.status === "active" && card.kind === "spec") {
-      const active = this.store.all().filter((c) => c.kind === "spec" && c.status === "active" && c.id !== card.id);
+      // S-76: one active spec per agent. A spec given to another agent is that agent's to start.
+      const me = this.actor === "claude" ? currentAgent() : undefined;
+      if (me && card.agent && card.agent !== me) throw new Error(`${card.id} is assigned to ${card.agent}; only ${card.agent} starts it`);
+      const active = this.store.all().filter((c) => c.kind === "spec" && c.status === "active" && c.id !== card.id && (c.agent ?? undefined) === (me ?? card.agent ?? undefined));
       if (active.length >= cfg.maxActiveSpecs)
         throw new Error(`Already ${active.length} active (${active.map((c) => c.id).join(", ")}); maxActiveSpecs is ${cfg.maxActiveSpecs}`);
     }
@@ -209,6 +223,8 @@ export class Board {
     }
     const from = card.status;
     card.status = args.status;
+    // S-76: the agent that starts a spec builds it.
+    if (args.status === "active" && card.kind === "spec" && this.actor === "claude" && currentAgent()) card.agent = currentAgent();
     // S-46 req 7: a design question reopened after rework offers the designs as they are now.
     const signs = args.status === "open" ? this.signedOffSpec(card) : undefined;
     if (signs) {
@@ -620,7 +636,55 @@ export class Board {
   }
 
   inbox() {
-    return this.store.takeInbox();
+    const me = currentAgent();
+    return this.store.takeInbox(me, me ? agentFor(this.store, undefined, new Agents())?.name : undefined);
+  }
+
+  // S-76 req 3: a lead agent gives a spec to another connected agent, which gets it as its work.
+  assign(args: { id: string; agent: string }, agents = connectedAgents()): Card {
+    const card = this.store.get(args.id);
+    if (card.kind !== "spec") throw new Error(`${card.id} is a ${card.kind}; only specs are assigned`);
+    if (["done", "replaced", "rejected"].includes(card.status)) throw new Error(`${card.id} is ${card.status}; assign a spec that is still to be built`);
+    if (card.status === "active") throw new Error(`${card.id} is being built${card.agent ? ` by ${card.agent}` : ""}; move it off active before giving it to another agent`);
+    if (!agents.includes(args.agent)) throw new Error(`No agent named ${args.agent} is connected (connected: ${agents.join(", ") || "none"})`);
+    const by = currentAgent() ?? this.actor;
+    card.agent = args.agent;
+    this.addComment(card, `Assigned to ${args.agent} by ${by}`);
+    this.store.save(card);
+    this.store.log({ actor: this.actor, action: "assign", card: card.id, detail: `to ${args.agent}`, to: args.agent });
+    return card;
+  }
+
+  // S-76 req 4: a smaller task for another agent (fix or investigate one requirement, run a check),
+  // shown under the spec it came from. Spill starts that agent with the task as its work.
+  task(args: { spec: string; agent: string; text: string }, agents = connectedAgents()): Task {
+    const spec = this.store.get(args.spec);
+    if (spec.kind !== "spec") throw new Error(`${spec.id} is a ${spec.kind}; tasks go under a spec`);
+    if (!agents.includes(args.agent)) throw new Error(`No agent named ${args.agent} is connected (connected: ${agents.join(", ") || "none"})`);
+    if (!args.text?.trim()) throw new Error("Say what the task is");
+    const all = this.store.tasks();
+    const t: Task = { id: `T-${all.length + 1}`, spec: spec.id, agent: args.agent, from: currentAgent() ?? this.actor, text: args.text.trim(), state: "queued", at: new Date().toISOString() };
+    this.store.saveTasks([...all, t]);
+    this.store.log({ actor: this.actor, action: "task", card: spec.id, detail: `${t.id} for ${t.agent}: ${t.text}`, to: t.agent });
+    return t;
+  }
+
+  // The agent that did a task reports its result; it reaches the agent that asked for it.
+  taskDone(args: { id: string; result: string; failed?: boolean }): Task {
+    const all = this.store.tasks();
+    const t = all.find((x) => x.id === args.id);
+    if (!t) throw new Error(`No task ${args.id}`);
+    const me = currentAgent();
+    if (me && me !== t.agent) throw new Error(`${t.id} is ${t.agent}'s task`);
+    if (!args.result?.trim()) throw new Error("Give the result: what you found or did");
+    t.state = args.failed ? "failed" : "finished";
+    t.result = args.result.trim();
+    this.store.saveTasks(all);
+    const spec = this.store.get(t.spec);
+    this.addComment(spec, `${t.id} (${t.agent}) ${t.state}: ${t.result}`);
+    this.store.save(spec);
+    this.store.log({ actor: this.actor, action: "task_done", card: t.spec, detail: `${t.id} ${t.state}: ${t.result}`, to: t.from });
+    return t;
   }
 
   // Rejection queue (S-19): rejected cards whose latest rejection Claude has not resolved.
@@ -746,38 +810,9 @@ export class Board {
     this.store.log({ actor: this.actor, action: this.actor === "user" ? "message" : "reply", card: "-", detail: `${(text ?? "").trim()}${files}`.trim(), ...(t ? { thread: t } : {}) });
   }
 
-  // S-55: a board is blank until it has a card or a brief.
+  // S-67: a board is blank until it has a card or the user's first message.
   blank(): boolean {
-    return this.store.all().length === 0 && !this.store.brief();
-  }
-
-  // S-55: the user sends the project brief. The first one asks Claude to build the board from it;
-  // a changed one reaches Claude with the diff from the previous brief and the files added or removed.
-  sendBrief(args: { text: string; files?: string[] }): void {
-    if (this.actor !== "user") throw new Error("Only the user sends the project brief");
-    const next = { text: (args.text ?? "").trimEnd(), files: args.files ?? [] };
-    if (!next.text.trim()) throw new Error("The brief needs some text");
-    const prev = this.store.brief();
-    if (prev && prev.text === next.text && prev.files.join("\n") === next.files.join("\n")) throw new Error("The brief has not changed");
-    this.store.saveBrief(next);
-    this.store.saveBriefDraft(null);
-    const path = this.store.briefPath;
-    let detail: string;
-    if (!prev) detail = `Project brief: ${path}${next.files.length ? ` [attached: ${next.files.join(", ")}]` : ""}`;
-    else {
-      const lines: string[] = [];
-      for (const l of lineDiff(prev.text, next.text)) {
-        if (l.op === "add") lines.push(`+ ${l.text}`);
-        else if (l.op === "del") lines.push(`- ${l.text}`);
-        else if (l.op === "mod") lines.push(`- ${(l.segs ?? []).filter((s) => s.op !== "add").map((s) => s.text).join("")}`, `+ ${l.text}`);
-      }
-      const added = next.files.filter((f) => !prev.files.includes(f));
-      const removed = prev.files.filter((f) => !next.files.includes(f));
-      if (added.length) lines.push(`Files added: ${added.join(", ")}`);
-      if (removed.length) lines.push(`Files removed: ${removed.join(", ")}`);
-      detail = `Project brief changed: ${path}\n${lines.join("\n")}`;
-    }
-    this.store.log({ actor: this.actor, action: "brief", card: "-", detail });
+    return this.store.all().length === 0 && !this.store.events().some((e) => e.card === "-" && e.action === "message");
   }
 
   setFocus(args:{ discussing?: string[]; next?: string[]; note?: string; clear?: boolean }): Focus | null {
@@ -795,4 +830,9 @@ export class Board {
     this.store.log({ actor: this.actor, action: "focus", card: discussing[0] ?? next[0], detail: parts.join("; ") + (f.note ? `: ${f.note}` : "") });
     return f;
   }
+}
+
+// S-76: the names of the connected agents.
+export function connectedAgents(): string[] {
+  return new Agents().list().map((a) => a.name);
 }

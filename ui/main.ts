@@ -1,10 +1,32 @@
-import { lineDiff } from "../src/diff";
+import { type DiffLine, lineDiff } from "../src/diff";
 import type { Card, CheckRun, Focus, SpillEvent, Version } from "../src/store";
 import { type Thread, threads } from "../src/threads";
 import { pendingUpdate } from "../src/updates";
 
+interface AgentStatus {
+  agent: string;
+  task?: string;
+  state: "working" | "waiting" | "idle" | "failed";
+  at: string;
+  spec?: string;
+  question?: string;
+  error?: string;
+  stopped?: boolean;
+}
+interface Task {
+  id: string;
+  spec: string;
+  agent: string;
+  from: string;
+  text: string;
+  state: "queued" | "working" | "finished" | "failed";
+  result?: string;
+  at: string;
+}
 interface BoardData {
   project: string;
+  agents?: AgentStatus[];
+  tasks?: Task[];
   cards: Card[];
   focus: Focus | null;
   rejections: { id: string; reason: string; at: string }[];
@@ -26,13 +48,9 @@ interface BoardData {
   feedback?: Record<string, DesignFeedback>;
   // S-47: each spec's approved design snapshots, with the index of the version that was approved (-1: none yet).
   approvedDesigns?: Record<string, SnapRef[]>;
-  // S-55: the project brief: blank until the board has a card or a brief; the sent brief and the unsent draft.
+  // S-67: blank until the board has a card or the user's first message.
   blank?: boolean;
-  brief?: BriefData | null;
-  briefDraft?: BriefData | null;
 }
-type BriefFile = { path: string; name: string; size: number };
-type BriefData = { text: string; files: BriefFile[] };
 
 interface Node {
   card: Card;
@@ -155,7 +173,7 @@ function progress(c: Card): { done: number; total: number } {
   const total = requirementsCount(c);
   const done = new Set<number>();
   for (const line of c.comments.split("\n")) {
-    if (!line.startsWith("- Claude")) continue;
+    if (!line.startsWith("- ") || line.startsWith("- User")) continue;
     for (const m of line.matchAll(/\bReq(?:uirement)?s?\s+((?:\d+(?:\s*-\s*\d+)?(?:\s*,\s*|\s+and\s+)?)+)\s+done/gi))
       for (const part of m[1].match(/\d+(?:\s*-\s*\d+)?/g) ?? []) {
         // "1-3" is a range.
@@ -180,6 +198,10 @@ function latestAction(c: Card): string | null {
     const s = stepsOf(e);
     return e.action === "steps_done" ? `Finished: ${s.steps.at(-1)?.text ?? ""}` : e.action === "steps_planned" ? `Planned ${s.total} steps` : `Updated the steps (${s.total} in all)`;
   }
+  // S-76: hand-offs between agents read as sentences.
+  if (e.action === "assign") return `${e.agent ?? "Claude"} gave it to ${e.to}`;
+  if (e.action === "task") return `${e.agent ?? "Claude"} asked ${e.to}: ${(e.detail ?? "").replace(/^T-\d+ for [^:]+: /, "")}`;
+  if (e.action === "task_done") return `Task result: ${(e.detail ?? "").replace(/^T-\d+ \w+: /, "")}`;
   return `${verb[e.action] ?? e.action}: ${e.detail ?? ""}`;
 }
 
@@ -344,6 +366,7 @@ setInterval(() => {
   if (!data.cards.some((x) => x.kind === "spec" && x.status === "active")) return;
   if (mouseDown) renderPending = true;
   else render();
+  if (discussId) void fetchDiscussion(discussId);
 }, 60000);
 
 function blocksOpen(c: Card): Card[] {
@@ -375,7 +398,10 @@ function changedBy(d: Card): string[] {
 function parentOf(c: Card): string | undefined {
   const pick = (type: string, kind: string) => linksOf(c, type).find((id) => byId.get(id)?.kind === kind);
   if (c.kind === "question") return pick("blocks", "spec");
-  if (c.kind === "decision") return pick("answers", "question");
+  if (c.kind === "decision") {
+    const q = pick("answers", "question");
+    return timelineSpec(q ? byId.get(q) : undefined) ?? q;
+  }
   if (c.kind === "spec") return pick("depends_on", "spec");
   return undefined;
 }
@@ -384,7 +410,7 @@ function buildTree(): Node[] {
   const kids = new Map<string, Card[]>();
   const roots: Card[] = [];
   for (const c of data.cards) {
-    if (c.kind === "section") continue;
+    if (c.kind === "section" || timelineSpec(c)) continue;
     const p = parentOf(c);
     if (p && byId.has(p) && p !== c.id) {
       if (!kids.has(p)) kids.set(p, []);
@@ -463,6 +489,9 @@ function unfocus() {
   document.querySelectorAll(".ring, .focus-src").forEach((e) => e.classList.remove("ring", "focus-src"));
 }
 function panTo(id: string, smooth = true) {
+  // S-68: a question that blocks a spec is on its timeline, not the canvas.
+  const onSpec = timelineSpec(byId.get(id));
+  if (onSpec) return openDiscussion(onSpec, id);
   // A card inside a collapsed section is not on the canvas: open the section first.
   const key = sectionOf.get(id);
   if (!document.querySelector(`[data-id="${id}"]`) && key && collapsed.has(key)) {
@@ -587,9 +616,83 @@ function pendingGroup(): HTMLElement | null {
     }),
   );
 }
+// S-75: the build's steps as a bar and "Step n of m: what" (the next step not done).
+function stepsLine(c: Card): HTMLElement | null {
+  const items = data.todos?.[c.id]?.items ?? [];
+  if (!items.length) return progressBar(c, true);
+  const done = items.filter((x) => x.done).length;
+  const next = items.findIndex((x) => !x.done);
+  return h(
+    "div",
+    { class: "steps" },
+    h("div", { class: "bar" }, h("i", { style: `width:${Math.round((done / items.length) * 100)}%;--d:-${(Date.now() % 2000) / 1000}s` })),
+    h("span", { class: "sub" }, next < 0 ? `All ${items.length} steps done` : `Step ${next + 1} of ${items.length}: ${items[next].text}`),
+  );
+}
+
+// S-75: the agent Spill runs for this board: working (with Stop), waiting on you, idle or failed.
+function agentBlock(a: AgentStatus): HTMLElement {
+  const label = { working: "working", waiting: "waiting on you", idle: "idle", failed: "failed" }[a.state];
+  // The spec it is on now: it may have started one since its state was written.
+  const many = (data.agents?.length ?? 0) > 1;
+  const spec = (a.state === "working" ? data.cards.find((c) => c.kind === "spec" && c.status === "active" && (c.agent === a.agent || (!c.agent && !many))) : undefined) ?? (a.spec ? byId.get(a.spec) : undefined);
+  const task = a.task ? data.tasks?.find((t) => t.id === a.task) : undefined;
+  const q = a.question ? byId.get(a.question) : undefined;
+  const body =
+    a.state === "working"
+      ? spec
+        ? h(
+            "div",
+            { class: "item build", style: `--d:-${(Date.now() % 2000) / 1000}s`, onclick: () => panTo(spec.id) },
+            h("div", { class: "top" }, h("span", { class: "id" }, spec.id), h("span", { class: "t" }, spec.title)),
+            stepsLine(spec),
+          )
+        : task
+          ? h("div", { class: "box", onclick: () => openSheet(task.spec, true) }, h("span", { class: "t" }, task.text), h("span", { class: "sub" }, `${task.id} from ${task.from}, under ${task.spec}`))
+          : h("div", { class: "box" }, h("span", { class: "t" }, "Reading what happened on the board"))
+      : a.state === "waiting"
+        ? h("div", { class: "box", onclick: () => q && panTo(q.id) }, h("span", { class: "t" }, q ? `${q.id} ${q.title}` : "A question"), h("span", { class: "sub" }, `Answer it and ${a.agent} carries on`))
+        : a.state === "failed"
+          ? h("div", { class: "box" }, h("span", { class: "t" }, a.error || "It stopped with an error"), h("span", { class: "sub" }, "It starts again on your next action"))
+          : h("span", { class: "sub" }, a.stopped ? "Stopped. Starts on your next Build, answer or message" : "Starts on your next Build, answer or message");
+  const stop =
+    a.state === "working"
+      ? h(
+          "button",
+          {
+            class: "stop",
+            onclick: async (ev: Event) => {
+              ev.stopPropagation();
+              const err = await post("/api/agent/stop", { agent: a.agent });
+              if (err) logUI("error", "agent stop", err);
+            },
+          },
+          "Stop",
+        )
+      : null;
+  return h("div", { class: `agent-state ${a.state}` }, h("div", { class: "top" }, h("i", {}), h("b", {}, a.agent), h("span", { class: "st" }, label), stop), body);
+}
+
+// S-76: one block per agent that is doing something, or the default's block when none is.
+function agentGroup(): HTMLElement | null {
+  const all = data.agents ?? [];
+  if (!all.length) return null;
+  const busy = all.filter((a) => a.state !== "idle");
+  const shown = busy.length ? busy : [[...all].sort((a, b) => b.at.localeCompare(a.at))[0]];
+  return h("div", { class: "agent-list" }, shown.map(agentBlock));
+}
+
 function spotlightPanel(): HTMLElement | null {
+  const agent = agentGroup();
+  const rest = spotlightRest();
+  if (!agent) return rest;
+  return h("div", { class: "group" }, agent, rest);
+}
+
+function spotlightRest(): HTMLElement | null {
   const f = data.focus;
-  const building = buildingGroup();
+  // A working or waiting agent's block already shows the active spec and what holds it.
+  const building = (data.agents ?? []).some((a) => a.state === "working" || a.state === "waiting") ? null : buildingGroup();
   if (!f) return building;
   return h(
     "div",
@@ -755,7 +858,8 @@ function dismissReady(id: string) {
 }
 
 function blockMarkers(c: Card): HTMLElement | null {
-  const waits = waitsOn(c);
+  // S-68: open questions show as the card's Question and Design badges instead.
+  const waits = waitsOn(c).filter((b) => b.kind !== "question");
   const blocks = blocksOpen(c);
   const ready = isReady(c);
   if (!waits.length && !blocks.length && !ready) return null;
@@ -793,12 +897,51 @@ function blockMarkers(c: Card): HTMLElement | null {
   );
 }
 
+// S-68: what a spec waits on from you; a click opens its discussion at the first of them.
+function waitBadges(c: Card): HTMLElement[] {
+  const w = specWaits(c);
+  const badge = (kind: string, qs: Card[]) =>
+    h("button", { class: `wbadge ${kind}`, title: qs.map((q) => `${q.id}: ${q.title}`).join("\n"), onclick: (e: Event) => (e.stopPropagation(), openDiscussion(c.id, qs[0].id)) }, h("i", {}), kind === "design" ? "Design" : qs.length > 1 ? `${qs.length} Questions` : "Question");
+  return [w.questions.length ? badge("question", w.questions) : null, w.designs.length ? badge("design", w.designs) : null].filter((x): x is HTMLElement => !!x);
+}
+
+// S-76: the agent a spec was given to or is built by, green while it works.
+function agentPill(c: Card): HTMLElement | null {
+  if (!c.agent || ["done", "replaced", "rejected"].includes(c.status)) return null;
+  const on = data.agents?.some((a) => a.agent === c.agent && a.state === "working");
+  return h("span", { class: `agent-pill${on ? " on" : ""}`, title: `${c.agent} ${c.status === "active" ? "is building it" : "was given it"}` }, h("i", {}), c.agent);
+}
+
+// S-76: tasks a lead agent handed to other agents under this spec.
+function tasksBox(c: Card): HTMLElement | null {
+  const ts = (data.tasks ?? []).filter((t) => t.spec === c.id);
+  if (!ts.length) return null;
+  const label = { queued: "queued", working: "working", finished: "finished", failed: "failed" };
+  return h(
+    "div",
+    { class: "taskbox" },
+    h("div", { class: "hd" }, h("b", {}, "Agent tasks")),
+    ts.map((t) =>
+      h(
+        "div",
+        { class: `task ${t.state}` },
+        h("div", { class: "top" }, h("i", {}), h("b", {}, t.agent), h("span", { class: "st" }, label[t.state]), h("span", { class: "sp" }), h("span", { class: "from" }, `${t.id} from ${t.from}`)),
+        h("div", { class: "t" }, t.text),
+        t.result ? h("div", { class: "res" }, `Result: ${t.result}`) : null,
+      ),
+    ),
+  );
+}
+
 function provenance(c: Card): string | null {
   const e = firstEvent(c.id);
   if (!e) return null;
-  const who = e.actor === "claude" ? "Claude" : "you";
+  const who = e.actor === "claude" ? (e.agent ?? "Claude") : "you";
   const verb = c.kind === "question" ? "Asked by" : c.kind === "decision" ? "Recorded by" : e.actor === "claude" ? "Drafted by" : "Added by";
-  return `${verb} ${who}, ${ago(e.at)}`;
+  // S-76: who gave the spec to the agent building it.
+  const assign = [...data.events].reverse().find((x) => x.card === c.id && x.action === "assign");
+  const by = assign ? ` Assigned to ${assign.to} by ${assign.actor === "claude" ? (assign.agent ?? "Claude") : "you"}.` : "";
+  return `${verb} ${who}, ${ago(e.at)}.${by}`.replace(/\.$/, "");
 }
 
 function lastStatusEvent(c: Card) {
@@ -1015,7 +1158,7 @@ function specCard(c: Card): HTMLElement {
   else if (updateOf(c)) status = h("span", { class: "status upd" }, "Update requested");
   else if (quietFor(c)) status = h("span", { class: "status quiet" }, quietLabel(quietFor(c)));
   else if (c.status === "active")
-    status = h("span", { class: "status building" }, "Claude building", h("span", { class: "dots" }, h("i", { style: phase(1200) }), h("i", { style: phase(1200) }), h("i", { style: phase(1200) })));
+    status = h("span", { class: "status building" }, `${c.agent ?? "Claude"} building`, h("span", { class: "dots" }, h("i", { style: phase(1200) }), h("i", { style: phase(1200) }), h("i", { style: phase(1200) })));
   else if (c.status === "replaced") status = h("span", { class: "status replaced" }, linksOf(c, "replaced_by").length ? `Replaced by ${linksOf(c, "replaced_by")[0]}` : "Replaced");
   else if (c.status === "draft") status = h("span", { class: "status" }, firstEvent(c.id) ? `Draft by ${firstEvent(c.id)!.actor === "claude" ? "Claude" : "you"}` : "Draft");
   else
@@ -1062,6 +1205,8 @@ function specCard(c: Card): HTMLElement {
       c.status === "discussing" && commentCount(c) ? h("span", { class: "ccount", title: "Comments" }, svg(MSG_ICON.replace('width="16" height="16"', 'width="12" height="12"')), String(commentCount(c))) : null,
       h("span", { class: "sp" }),
       status,
+      agentPill(c),
+      waitBadges(c),
       verTag(c),
     ),
     h("div", { style: "display:flex;flex-direction:column;gap:4px" }, h("div", { class: "title" }, c.title), active ? latestLine(c) : whyLine(c) ? h("div", { class: "why" }, whyLine(c)) : null),
@@ -2405,17 +2550,21 @@ function compareBar(c: Card): HTMLElement | null {
     vs.slice(0, -1).map((_, i) => h("option", { value: String(i), selected: i === ci ? "" : undefined }, versionLabel(vs, i))),
   ) as HTMLSelectElement;
   sel.value = String(ci);
-  const d = ci >= 0 ? lineDiff(vs[ci].body, c.body) : [];
-  const add = d.filter((l) => l.op === "add").length;
-  const del = d.filter((l) => l.op === "del").length;
-  const mod = d.filter((l) => l.op === "mod").length;
-  return h("div", { class: "compare" }, h("span", {}, "Compared with"), sel, h("span", { class: "sp" }), ci >= 0 ? h("span", { class: "plus" }, `+${add}`) : null, ci >= 0 ? h("span", { class: "minus" }, `-${del}`) : null, ci >= 0 && mod ? h("span", { class: "tilde", title: `${mod} changed line${mod === 1 ? "" : "s"}` }, `~${mod}`) : null);
+  return compareRow(sel, ci >= 0 ? lineDiff(vs[ci].body, c.body) : null);
 }
-// The diff of the picked version against the current text. Unchanged runs fold into one grey line
-// naming their sections; the heading right before a change stays, so each change has its place.
+// The "Compared with" row: the version menu and, once one is picked, the counts.
+function compareRow(sel: HTMLElement, d: DiffLine[] | null): HTMLElement {
+  const n = (op: string) => (d ?? []).filter((l) => l.op === op).length;
+  const mod = n("mod");
+  return h("div", { class: "compare" }, h("span", {}, "Compared with"), sel, h("span", { class: "sp" }), d ? h("span", { class: "plus" }, `+${n("add")}`) : null, d ? h("span", { class: "minus" }, `-${n("del")}`) : null, mod ? h("span", { class: "tilde", title: `${mod} changed line${mod === 1 ? "" : "s"}` }, `~${mod}`) : null);
+}
 function diffView(c: Card): HTMLElement {
-  const vs = versionsOf(c);
-  const lines = lineDiff(vs[compareIndex(c)].body, c.body).filter((l) => l.text.trim());
+  return diffBlocks(versionsOf(c)[compareIndex(c)].body, c.body);
+}
+// The diff of an earlier text against the current one. Unchanged runs fold into one grey line
+// naming their sections; the heading right before a change stays, so each change has its place.
+function diffBlocks(before: string, after: string): HTMLElement {
+  const lines = lineDiff(before, after).filter((l) => l.text.trim());
   const out: HTMLElement[] = [];
   const heading = (t: string) => /^#{1,6}\s/.test(t);
   const fold = (run: string[]) => {
@@ -2706,8 +2855,9 @@ function sheet(): HTMLElement | null {
         compareBar(c),
         compareIndex(c) >= 0 ? diffView(c) : markdown(c.body),
         compareIndex(c) >= 0 && snapOfVersion(c.id, compareIndex(c)) ? designChanges(c, snapOfVersion(c.id, compareIndex(c))!) : null,
-        designsSection(c),
+        c.kind === "spec" ? null : designsSection(c),
         checksBox(c),
+        tasksBox(c),
         c.kind === "question" && c.status === "open" ? (redirectNote(c) !== null ? redirectBox(redirectNote(c)!) : answerForm(c, options(c))) : null,
       );
   // An open question's options are the answer buttons below, not a second list.
@@ -2787,8 +2937,19 @@ function sheet(): HTMLElement | null {
       ),
     ),
     h("div", { class: "sheet-body" }, body),
-    h("div", { class: "sheet-foot" }, h("div", { class: `reason comment${updateBtn ? " upd" : ""}` }, input, updateBtn), commentError ? h("div", { class: "err" }, commentError) : null, actions),
+    c.kind === "spec"
+      ? h("div", { class: "sheet-foot" }, discussButton(c))
+      : h("div", { class: "sheet-foot" }, h("div", { class: `reason comment${updateBtn ? " upd" : ""}` }, input, updateBtn), commentError ? h("div", { class: "err" }, commentError) : null, actions),
   );
+}
+
+// S-68 req 1: the spec viewer's comment box is now the button that opens the spec's discussion.
+function discussButton(c: Card): HTMLElement {
+  const n = commentCount(c);
+  const w = specWaits(c);
+  const open = w.questions.length + w.designs.length;
+  const sub = [n ? `${n} message${n === 1 ? "" : "s"}` : "", open ? `${open} open question${open === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ");
+  return h("button", { class: "discuss-btn", onclick: () => openDiscussion(c.id) }, h("b", {}, "Discuss this spec"), sub ? h("span", {}, sub) : null, h("span", { class: "sp" }), svg(EXPAND_ICON));
 }
 
 // ---------- message Claude from the top bar (S-23) ----------
@@ -2879,8 +3040,6 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     return openSettings();
   }
-  if (e.key === "Escape" && briefOpen) return closeBrief();
-  if (briefOpen) return;
   if (e.key === "Escape" && settingsOpen) return closeSettings();
   if (e.key === "Escape" && msgOpen) return closeMessage();
   if (e.key !== "/" || msgOpen || e.metaKey || e.ctrlKey) return;
@@ -3065,8 +3224,6 @@ function projectMenu(): HTMLElement {
     { class: "project-menu" },
     h("div", { class: "pm-head" }, h("b", {}, data.project || "Spill"), data.root ? h("span", {}, data.root.replace(/^\/Users\/[^/]+/, "~")) : null),
     item("Switch project", { soon: true }),
-    // S-55 req 7: the brief, editable, in the same modal as on a blank board.
-    item("Project brief", { right: data.brief ? undefined : "Not written", onclick: () => ((menuOpen = false), render(), openBrief()) }),
     item("Sections", { right: String(secs.length), onclick: () => ((menuSections = !menuSections), render()) }),
     menuSections
       ? h(
@@ -3102,6 +3259,9 @@ let settingsTab: "general" | "appearance" = "general";
 // Starts from what index.html applied before first paint, so the shared setting can undo it.
 let theme: Theme = (document.documentElement.dataset.theme as Theme | undefined) ?? "system";
 let spillVersion = "";
+// S-72: where the spill command is linked on the PATH, if anywhere.
+let spillCli: string | null = null;
+let cliNote = "";
 function applyTheme(t: Theme) {
   theme = t;
   if (t === "system") delete document.documentElement.dataset.theme;
@@ -3110,11 +3270,22 @@ function applyTheme(t: Theme) {
     localStorage.setItem("spill.theme", t);
   } catch {}
 }
+// S-72: ask the app to link the bundled spill into the PATH.
+async function linkCli() {
+  cliNote = (await post("/api/cli-link", {})) ?? "";
+  await syncSettings();
+  render();
+}
+
 // Every window reads the shared choice from ~/.spill/settings.json, so a change in one reaches the rest.
 async function syncSettings() {
   try {
     const s = await (await fetch("/api/settings")).json();
     spillVersion = s.version ?? "";
+    if ((s.cli ?? null) !== spillCli) {
+      spillCli = s.cli ?? null;
+      if (settingsOpen) render();
+    }
     if (s.theme !== theme) {
       applyTheme(s.theme);
       if (settingsOpen) render();
@@ -3165,10 +3336,16 @@ function settingsPanel(): HTMLElement {
       row(
         "Claude",
         h("i", { class: `st-dot${recent ? " on" : ""}` }),
-        recent ? "Connected through MCP" : "Not connected recently",
+        recent ? "Connected" : "Not connected recently",
         lastClaude ? h("span", { class: "st-faint" }, `last seen ${ago(lastClaude)}`) : null,
       ),
       row("Version", h("span", { class: "mono" }, spillVersion || "-")),
+      row(
+        "Command",
+        spillCli ? h("span", { class: "mono" }, `spill (${spillCli.replace(/^\/Users\/[^/]+/, "~")})`) : "spill is not on your PATH",
+        spillCli ? null : h("button", { class: "btn", onclick: () => void linkCli() }, "Add to PATH"),
+        cliNote ? h("span", { class: "st-faint" }, cliNote) : null,
+      ),
     ),
   );
   const tile = (key: Theme, label: string, preview: HTMLElement) =>
@@ -3215,7 +3392,7 @@ function toolbar(needs: number): HTMLElement {
       { class: "s-field", onclick: () => openSearch() },
       svg(SEARCH_ICON),
       h("span", { class: "ph" }, "Search specs, questions, decisions"),
-      live ? null : h("span", { class: "offline" }, "Offline"),
+      live ? null : h("span", { class: "offline" }, "Reconnecting"),
       needs ? h("button", { class: "needs", title: "Needs you", onclick: (e: Event) => (e.stopPropagation(), openSearch("needs")) }, h("i", {}), String(needs)) : null,
       h("span", { class: "kbd" }, "Cmd K"),
     ),
@@ -3272,9 +3449,9 @@ function size(n: number): string {
 }
 const caret = { start: -1, end: -1 };
 // S-30: key "" is the new message box card; a thread id is the reply box inside that thread's card.
-function messageBox(key: string): HTMLElement {
+function messageBox(key: string, placeholder?: string): HTMLElement {
   const d = draft(key);
-  const input = h("textarea", { class: "fab-input", rows: "1", placeholder: key ? "Reply" : "New message" }) as HTMLTextAreaElement;
+  const input = h("textarea", { class: "fab-input", rows: "1", placeholder: placeholder ?? (key ? "Reply" : "New message") }) as HTMLTextAreaElement;
   input.value = d.text;
   const fit = () => {
     input.style.height = "auto";
@@ -3420,17 +3597,25 @@ function threadCard(t: Thread, latestUser: string | undefined): HTMLElement {
 // updates do not re-create (and re-animate, refocus or re-scroll) them.
 const fabRoot = document.body.appendChild(document.createElement("div"));
 let fabKey = "";
+let wasBlank = false;
+let firstThread = false;
 function updateFab() {
-  // S-55 req 1: no corner button while a blank board waits for its brief.
-  if (data.blank) {
-    fabKey = "";
-    fabRoot.replaceChildren();
+  // S-67 req 1: a blank board shows the new message box centered, in place of the corner button.
+  if (data.blank && !DESIGN_WIN) {
+    wasBlank = true;
+    const key = JSON.stringify(["first", draft("").files.length, msgSending, msgError]);
+    if (key === fabKey && fabRoot.firstChild) return;
+    fabKey = key;
+    fabRoot.replaceChildren(h("div", { class: "first-chat" }, messageBox("", "Describe the project, paste a README or drop in files")));
     return;
   }
+  // S-67 req 3: once sent, the first message shows as the first thread by the corner button until a card appears.
+  if (wasBlank) ((wasBlank = false), (firstThread = true));
+  if (firstThread && data.cards.length) firstThread = false;
   const msgs = messages();
   const key = JSON.stringify([
     msgOpen, replyTo, olderShown, [...expanded], msgs.length, msgs.at(-1)?.at, data.messageState, msgPending, msgSending, msgError, seenAtOpen,
-    [...drafts].map(([k, d]) => [k, d.files.length]), missedReplies().length, Date.now() < replyUntil,
+    [...drafts].map(([k, d]) => [k, d.files.length]), missedReplies().length, Date.now() < replyUntil, firstThread,
   ]);
   if (key === fabKey && fabRoot.firstChild) return;
   fabKey = key;
@@ -3446,6 +3631,8 @@ function fab(): HTMLElement {
     svg(MSG_ICON.replace('width="16" height="16"', 'width="20" height="20"')),
     missed ? h("span", { class: "badge" }, String(missed)) : null,
   );
+  const first = firstThread ? threads(data.messages ?? data.events).at(-1) : undefined;
+  if (!msgOpen && first) return h("div", { class: "fab-wrap" }, h("div", { class: "fab-stack first" }, threadCard(first, first.items.findLast((e) => e.action === "message")?.at)), button);
   if (!msgOpen)
     return h("div", { class: "fab-wrap" }, r && Date.now() < replyUntil ? h("div", { class: "fab-pop", onclick: openMessage }, h("b", {}, "Claude "), r.detail ?? "") : null, button);
   const enter = animateIn;
@@ -3593,7 +3780,11 @@ function render() {
     const t = e.target as HTMLElement;
     if (t.closest("button, input, textarea, a, .waits, .pill, .checks.run, .checks.pass, .checks.fail")) return;
     const card = t.closest<HTMLElement>(".card[data-id]");
-    if (card) openSheet(card.dataset.id!);
+    const spec = card ? byId.get(card.dataset.id!) : undefined;
+    const w = spec?.kind === "spec" ? specWaits(spec) : null;
+    const first = w ? [...w.questions, ...w.designs].sort((a, b) => num(a.id) - num(b.id))[0] : undefined;
+    if (spec && first) openDiscussion(spec.id, first.id);
+    else if (card) openSheet(card.dataset.id!);
     // S-22 req 9: a click on empty canvas closes the sheet; the end of a drag-pan does not.
     else if (openId && !panMoved && !t.closest(".sechead, .coltitle")) closeSheet();
   });
@@ -3620,8 +3811,8 @@ function render() {
   if (!searchOpen) searchShown = false;
   const chrome = h("div", { class: "chrome", "data-tauri-drag-region": "" }, h("div", { class: "bar-wrap" }, searchOpen ? searchDrop() : topbar, menuOpen ? projectMenu() : searchOpen ? null : messageDrop()));
   updateFab();
-  app.replaceChildren(canvas, chrome, ...(strip ? [strip] : []), ...(side ? [side] : []), ...(settingsOpen ? [settingsPanel()] : []), ...(viewer ? [viewerPanel()].filter((x): x is HTMLElement => !!x) : []), ...(data.cards.length || data.blank ? [] : [data.brief ? h("div", { class: "empty reading" }, svg(SPINNER.replace('width="12" height="12"', 'width="16" height="16"')), "Claude is reading the brief") : h("div", { class: "empty" }, "No cards yet. Claude adds them through the spill MCP server.")]));
-  updateBrief();
+  updateDiscussion();
+  app.replaceChildren(canvas, chrome, ...(strip ? [strip] : []), ...(side ? [side] : []), ...(settingsOpen ? [settingsPanel()] : []), ...(viewer ? [viewerPanel()].filter((x): x is HTMLElement => !!x) : []), ...(data.cards.length || data.blank ? [] : [h("div", { class: "empty reading" }, svg(SPINNER.replace('width="12" height="12"', 'width="16" height="16"')), "Claude is drafting the board from your message")]));
   if (scroll) {
     canvas.scrollLeft = scroll.left;
     canvas.scrollTop = scroll.top;
@@ -3707,7 +3898,9 @@ function pruneFocus() {
 }
 
 async function load() {
-  const r = await fetch("/api/board");
+  const r = await fetch("/api/board").catch(() => null);
+  // S-71: while the board restarts it answers 503; keep showing what we have until it says "up".
+  if (!r?.ok) return;
   const first = !data.cards.length;
   data = await r.json();
   pruneFocus();
@@ -3717,373 +3910,321 @@ async function load() {
   else render();
 }
 
-// ---------- project brief (S-55) ----------
 
-// The brief modal lives outside #app and is rebuilt only when what it shows changes, so live board
-// updates never reset the text, the caret or the scroll while the user writes.
-const briefRoot = document.body.appendChild(document.createElement("div"));
-let briefOpen = false;
-let briefWork: BriefData = { text: "", files: [] };
-let briefSending = false;
-let briefUploads = 0;
-let briefError = "";
-let briefDrag = false;
-let briefKey = "";
-let briefSave: ReturnType<typeof setTimeout> | undefined;
-// The entrance plays when the modal opens, not on each rebuild while it stays open.
-let briefEnter = false;
-// S-55 req 11: the modal leaves in about 200ms before it is removed.
-let briefLeaving = false;
+// ---------- updates (S-69) ----------
 
-const BRIEF_PLACEHOLDER = "Describe the project and add necessary files";
-
-function openBrief() {
-  const src = data.briefDraft ?? data.brief ?? { text: "", files: [] };
-  briefWork = { text: src.text, files: [...src.files] };
-  briefError = "";
-  briefOpen = briefEnter = true;
-  updateBrief(true);
+// On launch Spill asks GitHub Releases for a newer version and offers it; Later hides it until next launch.
+type UpdateInfo = { current: string; available: { version: string; page: string; notes: string } | null; installed?: boolean; error?: string };
+let update: UpdateInfo | null = null;
+let updateState: "" | "installing" | "dismissed" = "";
+let updateError = "";
+const updateRoot = document.body.appendChild(document.createElement("div"));
+async function checkForUpdate() {
+  if (DESIGN_WIN) return;
+  const r = await fetch("/api/update").catch(() => null);
+  if (r?.ok) update = await r.json();
+  drawUpdate();
 }
-// On a blank board the brief cannot be dismissed (req 1); elsewhere edits stay as the draft (req 7).
-function closeBrief() {
-  if (data.blank || briefLeaving) return;
-  flushBriefDraft();
-  briefLeaving = true;
-  briefRoot.querySelector(".brief-scrim")?.classList.add("leave");
-  setTimeout(() => {
-    briefLeaving = false;
-    briefOpen = false;
-    updateBrief();
-  }, 200);
-}
-const briefSame = (a: BriefData | null | undefined, b: BriefData) =>
-  !!a && a.text.trimEnd() === b.text.trimEnd() && a.files.map((f) => f.path).join("\n") === b.files.map((f) => f.path).join("\n");
-const briefChanged = () => !!briefWork.text.trim() && !briefSame(data.brief, briefWork);
-function saveBriefDraft() {
-  clearTimeout(briefSave);
-  briefSave = setTimeout(flushBriefDraft, 400);
-}
-function flushBriefDraft() {
-  clearTimeout(briefSave);
-  briefSave = undefined;
-  // Back to the sent brief (or empty) means no draft.
-  const none = briefSame(data.brief, briefWork) || (!briefWork.text.trim() && !briefWork.files.length);
-  const body = none ? { text: "", files: [] } : { text: briefWork.text, files: briefWork.files.map((f) => f.path) };
-  data.briefDraft = none ? null : { text: briefWork.text, files: [...briefWork.files] };
-  void post("/api/brief/draft", body);
-}
-async function attachBrief(list: FileList | File[]) {
-  for (const f of Array.from(list)) {
-    briefUploads++;
-    updateBrief();
-    try {
-      const r = await fetch(`/api/brief/attach?name=${encodeURIComponent(f.name || "pasted.png")}`, { method: "POST", body: f });
-      const out = await r.json();
-      if (!r.ok) throw new Error(out.error ?? "Upload failed");
-      briefWork.files.push(out as BriefFile);
-      briefError = "";
-    } catch (e) {
-      briefError = `${f.name} did not upload: ${(e as Error).message}`;
-      logUI("error", "brief attach", briefError);
-    }
-    briefUploads--;
-    flushBriefDraft();
-    updateBrief();
+async function installUpdate() {
+  updateState = "installing";
+  updateError = "";
+  drawUpdate();
+  const e = await post("/api/update", {});
+  if (e) {
+    updateState = "";
+    updateError = e;
+    drawUpdate();
   }
 }
-async function sendBrief() {
-  if (briefSending || briefUploads || !briefChanged()) return;
-  briefSending = true;
-  updateBrief();
-  clearTimeout(briefSave);
-  const err = await post("/api/brief", { text: briefWork.text, files: briefWork.files.map((f) => f.path) });
-  briefSending = false;
-  if (err) {
-    briefError = err;
-    return updateBrief();
-  }
-  // The board's next load brings the sent brief; until then this copy keeps Send disabled.
-  data.brief = { text: briefWork.text, files: [...briefWork.files] };
-  data.briefDraft = null;
-  data.blank = false;
-  briefOpen = false;
-  render();
-}
-function updateBrief(focus = false) {
-  if (data.blank && !briefOpen && !DESIGN_WIN) {
-    const src = data.briefDraft ?? { text: "", files: [] };
-    briefWork = { text: src.text, files: [...src.files] };
-    briefOpen = focus = briefEnter = true;
-  }
-  const key = JSON.stringify([briefOpen, briefWork.files.map((f) => f.path), briefSending, briefUploads, briefError, briefDrag, !!data.blank, !!data.brief]);
-  if (key === briefKey && !focus) return;
-  briefKey = key;
-  if (!briefOpen) return briefRoot.replaceChildren();
-  const prev = briefRoot.querySelector<HTMLElement>(".brief-input");
-  const had = prev && document.activeElement === prev;
-  const caret = prev ? (caretIn(prev) ?? [briefWork.text.length, briefWork.text.length]) : null;
-  const scroll = prev?.scrollTop ?? 0;
-  briefRoot.replaceChildren(briefModal());
-  const input = briefRoot.querySelector<HTMLElement>(".brief-input");
-  if (input && (focus || had || (caret && document.activeElement === document.body))) {
-    const place = () => {
-      input.focus();
-      setCaret(input, ...(caret ?? [briefWork.text.length, briefWork.text.length]));
-      input.scrollTop = scroll;
-      markCaretLine(input);
-    };
-    place();
-    // S-55 v4 req 2: WebKit can drop focus given during the click that opened the modal; place it again next frame.
-    if (focus) requestAnimationFrame(() => document.activeElement !== input && input.isConnected && place());
-  }
-}
-function fileSize(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
-}
-// S-55 req 4: every file is a preview: the image, a video's first frame with a play mark, or a
-// document's type mark. The name and size are in the tooltip only.
-function briefFileEl(f: BriefFile, i: number): HTMLElement {
-  const shown = f.name.replace(/^[\dTZ-]+-(\d+-)?/, "");
-  const url = `/api/attachments/${encodeURIComponent(f.name)}`;
-  const ext = (/\.([a-z0-9]+)$/i.exec(f.name)?.[1] ?? "file").toLowerCase();
-  const remove = h("button", { class: "x", title: `Remove ${shown}`, onclick: () => (briefWork.files.splice(i, 1), flushBriefDraft(), updateBrief()) }, svg(`<svg width="8" height="8" viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`));
-  const look = /^(png|jpe?g|gif|webp|avif|heic)$/.test(ext)
-    ? h("img", { src: url, alt: shown })
-    : /^(mov|mp4|m4v|webm)$/.test(ext)
-      ? [h("video", { src: `${url}#t=0.1`, muted: "", preload: "metadata", playsinline: "" }), h("span", { class: "play" }, svg(`<svg width="8" height="8" viewBox="0 0 8 8"><path d="M2 1l5 3-5 3z" fill="currentColor"/></svg>`))]
-      : h("span", { class: "doc" }, h("i"), h("i"), h("i"), h("b", {}, ext.slice(0, 4).toUpperCase()));
-  return h("div", { class: "bf", title: `${shown}, ${fileSize(f.size)}` }, look, remove);
-}
-
-// ---- S-55 req 3: the brief editor. The text is the source with its marks; each line renders as you
-// type: **bold**, *italics*, __underline__, "1. " numbered and "- " or "* " bulleted lines. The marks
-// show faintly on the caret line and hide on the others. Nothing else is formatted.
-const BRIEF_INLINE = /(\*\*)(?=\S)(.+?)(?<=\S)\*\*|(__)(?=\S)(.+?)(?<=\S)__|(\*)(?=[^\s*])([^*]+?)(?<=[^\s*])\*/g;
-function briefInline(t: string): string {
-  let out = "";
-  let last = 0;
-  for (const m of t.matchAll(BRIEF_INLINE)) {
-    out += esc(t.slice(last, m.index));
-    const [mark, inner, tag] = m[1] ? ["**", m[2], "b"] : m[3] ? ["__", m[4], "u"] : ["*", m[6], "i"];
-    out += `<span class="mk">${mark}</span><${tag}>${briefInline(inner)}</${tag}><span class="mk">${mark}</span>`;
-    last = m.index! + m[0].length;
-  }
-  return out + esc(t.slice(last));
-}
-function briefLine(line: string): HTMLElement {
-  const el = h("div", { class: "bl" });
-  const m = /^(\s*)([-*]|\d+\.)(\s+)/.exec(line);
-  if (m && !/^\s*\*\*/.test(line)) {
-    const bullet = m[2] === "-" || m[2] === "*";
-    el.classList.add(bullet ? "ul" : "ol");
-    // A bullet's "- " is a mark (a dot shows instead); a number stays as written.
-    el.innerHTML = `${esc(m[1])}<span class="${bullet ? "mk lm" : "num"}">${esc(m[2] + m[3])}</span>${briefInline(line.slice(m[0].length))}`;
-  } else el.innerHTML = line ? briefInline(line) : "<br>";
-  return el;
-}
-function briefRender(ed: HTMLElement, text: string) {
-  // Empty, the box has no lines at all: WebKit draws no caret on an empty line holding only a <br>.
-  ed.replaceChildren(...(text ? text.split("\n").map(briefLine) : []));
-  ed.classList.toggle("empty", !text);
-}
-// The source text back from the editor: one line per child, whatever the browser did to it.
-function briefSource(ed: HTMLElement): string {
-  const lines: string[] = [];
-  for (const n of ed.childNodes) {
-    if (n.nodeType === Node.TEXT_NODE) lines.push(n.textContent ?? "");
-    else if (n instanceof HTMLElement) lines.push(n.tagName === "BR" ? "" : (n.textContent ?? "").replace(/\n/g, ""));
-  }
-  return lines.join("\n");
-}
-// Caret positions as offsets in the source, so a re-render can put it back.
-function offsetIn(ed: HTMLElement, node: Node, off: number): number {
-  let line = node;
-  while (line.parentNode && line.parentNode !== ed) line = line.parentNode;
-  const kids = [...ed.childNodes];
-  const i = kids.indexOf(line as ChildNode);
-  if (i < 0) return node === ed ? kids.slice(0, off).reduce((n, k) => n + (k.textContent ?? "").length + 1, 0) : 0;
-  const r = document.createRange();
-  r.setStart(line, 0);
-  r.setEnd(node, off);
-  return kids.slice(0, i).reduce((n, k) => n + (k.textContent ?? "").length + 1, 0) + r.toString().length;
-}
-function caretIn(ed: HTMLElement): [number, number] | null {
-  const sel = getSelection();
-  if (!sel?.rangeCount || !ed.contains(sel.anchorNode)) return null;
-  const a = offsetIn(ed, sel.anchorNode!, sel.anchorOffset);
-  const b = offsetIn(ed, sel.focusNode!, sel.focusOffset);
-  return [Math.min(a, b), Math.max(a, b)];
-}
-function pointAt(ed: HTMLElement, at: number): [Node, number] {
-  const kids = [...ed.children];
-  for (const line of kids) {
-    const len = (line.textContent ?? "").length;
-    if (at <= len) {
-      const walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
-      let n: Node | null;
-      while ((n = walk.nextNode())) {
-        const l = (n.textContent ?? "").length;
-        if (at <= l) return [n, at];
-        at -= l;
-      }
-      return [line, 0];
-    }
-    at -= len + 1;
-  }
-  const end = kids[kids.length - 1];
-  return end ? [end, end.childNodes.length] : [ed, 0];
-}
-function setCaret(ed: HTMLElement, a: number, b = a) {
-  const sel = getSelection();
-  if (!sel) return;
-  // The caret's lines show their marks before the caret goes in: WebKit moves a caret out of hidden marks.
-  let from = 0;
-  for (const line of ed.children) {
-    const len = (line.textContent ?? "").length;
-    line.classList.toggle("cur", b >= from && a <= from + len);
-    from += len + 1;
-  }
-  const r = document.createRange();
-  r.setStart(...pointAt(ed, a));
-  r.setEnd(...pointAt(ed, b));
-  sel.removeAllRanges();
-  sel.addRange(r);
-}
-// The caret's line shows its marks faintly; the others hide them.
-function markCaretLine(ed: HTMLElement) {
-  const c = caretIn(ed);
-  const lines = [...ed.children];
-  let from = -1;
-  let to = -1;
-  if (c) {
-    let at = 0;
-    lines.forEach((l, i) => {
-      const end = at + (l.textContent ?? "").length;
-      if (c[0] >= at && c[0] <= end) from = i;
-      if (c[1] >= at && c[1] <= end) to = i;
-      at = end + 1;
-    });
-  }
-  lines.forEach((l, i) => l.classList.toggle("cur", i >= from && i <= to && from >= 0));
-}
-document.addEventListener("selectionchange", () => {
-  const ed = briefRoot.querySelector<HTMLElement>(".brief-input");
-  if (ed && document.activeElement === ed) markCaretLine(ed);
-});
-// Replace the selection with plain text in the source, then render again.
-function briefInsert(ed: HTMLElement, text: string) {
-  const [a, b] = caretIn(ed) ?? [briefWork.text.length, briefWork.text.length];
-  briefWork.text = briefWork.text.slice(0, a) + text + briefWork.text.slice(b);
-  briefRender(ed, briefWork.text);
-  setCaret(ed, a + text.length);
-  markCaretLine(ed);
-}
-
-function briefModal(): HTMLElement {
-  const blank = !!data.blank;
-  const send = h("button", { class: "btn primary brief-send", disabled: !briefChanged() || briefSending || briefUploads ? "" : undefined, onclick: sendBrief }, briefSending ? "Sending" : data.brief ? "Send changes" : "Send brief");
-  const changed = () => {
-    send.toggleAttribute("disabled", !briefChanged() || briefSending || briefUploads > 0);
-    saveBriefDraft();
-  };
-  const input = h("div", { class: "brief-input", contenteditable: "true", spellcheck: "true", role: "textbox", "aria-multiline": "true", "aria-label": "Project brief", "aria-placeholder": BRIEF_PLACEHOLDER });
-  briefRender(input, briefWork.text);
-  input.addEventListener("input", (e) => {
-    if ((e as InputEvent).isComposing) return;
-    const c = caretIn(input);
-    briefWork.text = briefSource(input);
-    briefRender(input, briefWork.text);
-    if (c) setCaret(input, c[0], c[1]);
-    markCaretLine(input);
-    changed();
-  });
-  input.addEventListener("compositionend", () => input.dispatchEvent(new Event("input")));
-  input.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      void sendBrief();
-    } else if (e.key === "Enter") {
-      // Enter adds a line in the source; the browser's own line breaks are not used.
-      e.preventDefault();
-      briefInsert(input, "\n");
-      changed();
-    }
-  });
-  input.addEventListener("paste", (e) => {
-    e.preventDefault();
-    const files = e.clipboardData?.files;
-    if (files?.length) return void attachBrief(files);
-    const t = e.clipboardData?.getData("text/plain") ?? "";
-    if (t) (briefInsert(input, t.replace(/\r/g, "")), changed());
-  });
-  input.addEventListener("drop", (e) => {
-    if (!e.dataTransfer?.files.length) e.preventDefault();
-  });
-  const picker = h("input", { type: "file", multiple: "", style: "display:none" }) as HTMLInputElement;
-  picker.addEventListener("change", () => picker.files && attachBrief(picker.files));
-  const modal = h(
-    "div",
-    { class: `brief-modal${briefDrag ? " drop" : ""}`, role: "dialog", "aria-label": "Project brief" },
+function drawUpdate() {
+  const a = update?.available;
+  if (!a || updateState === "dismissed") return updateRoot.replaceChildren();
+  updateRoot.replaceChildren(
     h(
       "div",
-      { class: "brief-head" },
-      h("b", { class: "t" }, "Project brief"),
-      blank ? null : h("button", { class: "brief-close", title: "Close (Esc)", onclick: closeBrief }, svg(`<svg width="14" height="14" viewBox="0 0 14 14"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`)),
-    ),
-    // S-55: the placeholder sits beside the editable box, not in it: WebKit hides the caret of an empty box with generated content.
-    h("div", { class: "brief-body" }, input, h("div", { class: "brief-ph", "aria-hidden": "true" }, BRIEF_PLACEHOLDER)),
-    briefError ? h("div", { class: "brief-err" }, briefError) : null,
-    h(
-      "div",
-      { class: "brief-foot" },
-      h("button", { class: "btn brief-attach", title: "Add files", "aria-label": "Add files", onclick: () => picker.click() }, svg(`<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 2.5v9M2.5 7h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`)),
-      picker,
-      briefWork.files.map(briefFileEl),
-      briefUploads ? h("div", { class: "bf up", title: "Uploading" }, svg(SPINNER)) : null,
+      { class: "update-bar", role: "status" },
+      h("b", {}, `Spill ${a.version} is available`),
+      h("span", { class: "sub" }, updateError || (updateState === "installing" ? "Downloading. Spill restarts on the new version." : `You have ${update!.current}.`)),
       h("span", { class: "sp" }),
-      send,
+      a.page ? h("a", { href: a.page, target: "_blank" }, "What's new") : null,
+      h("button", { class: "btn", disabled: updateState === "installing" ? "" : undefined, onclick: () => ((updateState = "dismissed"), drawUpdate()) }, "Later"),
+      update!.installed ? h("button", { class: "btn primary", disabled: updateState === "installing" ? "" : undefined, onclick: () => void installUpdate() }, updateState === "installing" ? "Installing" : "Install and restart") : null,
     ),
   );
-  modal.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    if (!briefDrag) ((briefDrag = true), updateBrief());
-  });
-  modal.addEventListener("dragleave", (e) => {
-    if (!modal.contains(e.relatedTarget as Node | null)) ((briefDrag = false), updateBrief());
-  });
-  modal.addEventListener("drop", (e) => {
-    e.preventDefault();
-    briefDrag = false;
-    if (e.dataTransfer?.files.length) void attachBrief(e.dataTransfer.files);
-    else updateBrief();
-  });
-  const scrim = h("div", { class: `brief-scrim${blank ? " blank" : ""}${briefEnter ? " enter" : ""}` }, modal);
-  briefEnter = false;
-  scrim.addEventListener("mousedown", (e) => {
-    if (e.target === scrim) closeBrief();
-  });
-  return scrim;
+}
+void checkForUpdate();
+
+// ---------- spec discussion window (S-68) ----------
+
+type DItem =
+  | { type: "comment"; at: string; actor: string; agent?: string; text: string; update?: true }
+  | { type: "change"; at: string; actor: string; agent?: string; detail: string }
+  | { type: "question"; at: string; id: string }
+  | { type: "designs"; at: string };
+// The window lives outside #app and is rebuilt only when what it shows changes, so live board
+// updates keep the composer's focus and the timeline's scroll.
+const discussRoot = document.body.appendChild(document.createElement("div"));
+let discussId: string | null = null;
+let discussAt: string | null = null; // the item to scroll to: a question id, or "designs"
+let discussAtUntil = 0; // redraws in the first moments after opening keep it in view
+let discussPart: string | null = null;
+let discussCompare = false;
+let discussKey = "";
+let discussText = "";
+let discussError = "";
+const discussItems = new Map<string, DItem[]>();
+const discussScroll = new Map<string, number>();
+const PARTS: [string, string][] = [["Purpose", "Purpose"], ["Requirements", "Requirements"], ["Acceptance", "Acceptance checks"], ["Checks", ""], ["Out of scope", "Out of scope"]];
+
+async function fetchDiscussion(id: string) {
+  const r = await fetch(`/api/cards/${id}/discussion`).catch(() => null);
+  if (r?.ok) discussItems.set(id, await r.json());
+  updateDiscussion();
+}
+function openDiscussion(id: string, at: string | null = null) {
+  if (at) discussScroll.delete(id);
+  discussId = id;
+  discussAt = at;
+  discussAtUntil = 0;
+  discussPart = null;
+  discussError = "";
+  discussKey = "";
+  void fetchDiscussion(id);
+}
+function closeDiscussion() {
+  const tl = discussRoot.querySelector(".dw-tl");
+  if (discussId && tl) discussScroll.set(discussId, tl.scrollTop);
+  discussId = null;
+  discussKey = "";
+  discussRoot.replaceChildren();
+}
+// What a spec waits on from the user, for its badges and where a click on it opens the window.
+function specWaits(c: Card): { questions: Card[]; designs: Card[] } {
+  const open = data.cards.filter((q) => q.kind === "question" && q.status === "open" && timelineSpec(q) === c.id);
+  return { questions: open.filter((q) => !q.design), designs: open.filter((q) => q.design) };
+}
+// A question lives on its spec's timeline, not the canvas: the spec it blocks, deletes or replaces,
+// or else the spec that depends on its decision.
+function timelineSpec(q: Card | undefined): string | undefined {
+  if (q?.kind !== "question") return undefined;
+  const spec = (id: string) => byId.get(id)?.kind === "spec";
+  const direct = ["blocks", "deletes", "replaces"].flatMap((t) => linksOf(q, t)).find(spec);
+  if (direct) return direct;
+  const ds = linksOf(q, "answered_by");
+  return data.cards.find((c) => c.kind === "spec" && linksOf(c, "depends_on").some((d) => ds.includes(d)))?.id;
 }
 
-function connect() {
-  const es = new EventSource("/api/stream");
-  es.onopen = () => {
-    live = true;
-    load();
+function partText(body: string, title: string): string | null {
+  const m = new RegExp(`^## ${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "m").exec(body);
+  if (!m) return null;
+  const rest = body.slice(m.index + m[0].length);
+  const end = rest.search(/^## /m);
+  return (end < 0 ? rest : rest.slice(0, end)).trim();
+}
+function partChanged(c: Card, title: string): boolean {
+  const prev = versionsOf(c).at(-2);
+  return !!title && !!prev && partText(prev.body, title) !== partText(c.body, title);
+}
+
+function partPanel(c: Card): HTMLElement | null {
+  const part = PARTS.find(([k]) => k === discussPart);
+  if (!part) return null;
+  const [label, title] = part;
+  const prev = versionsOf(c).at(-2);
+  const changed = partChanged(c, title);
+  const now = title ? partText(c.body, title) : null;
+  const body = !title ? (checksBox(c) ?? h("div", { class: "empty-tab" }, "No checks recorded yet.")) : changed && discussCompare && prev ? diffBlocks(partText(prev.body, title) ?? "", now ?? "") : now ? markdown(now) : h("div", { class: "empty-tab" }, `No ${title} section.`);
+  return h(
+    "aside",
+    { class: "dw-part" },
+    h(
+      "div",
+      { class: "dw-part-head" },
+      h("b", {}, title || label),
+      changed ? h("span", { class: "chg" }, "Changed") : null,
+      h("span", { class: "sp" }),
+      changed && prev ? h("button", { class: "link", onclick: () => ((discussCompare = !discussCompare), updateDiscussion(true)) }, discussCompare ? "Show current" : `Compare with v${prev.v ?? versionsOf(c).length - 1}`) : null,
+      h("button", { class: "kb", title: "Close", onclick: () => ((discussPart = null), updateDiscussion(true)) }, "x"),
+    ),
+    h("div", { class: "dw-part-body" }, body),
+  );
+}
+
+function artRow(spec: string): HTMLElement | null {
+  const boards = designsOf(spec);
+  if (!boards.length) return null;
+  return h(
+    "div",
+    { class: "dw-arts" },
+    boards.map((a) =>
+      h(
+        "div",
+        { class: "dw-art", title: `${a.title}, open full size to pin notes`, onclick: () => openDesigns(spec, "one", a.id) },
+        h("div", { class: "frame" }, designView(spec, a, fitScale(a, 400, 250))),
+        h("span", {}, a.title),
+      ),
+    ),
+  );
+}
+
+function timelineQuestion(spec: string, q: Card): HTMLElement {
+  const opts = options(q);
+  const open = q.status === "open";
+  const d = linksOf(q, "answered_by")[0];
+  const answer = d ? byId.get(d)?.title : undefined;
+  const body = markdown(q.body);
+  if (opts.length) body.querySelectorAll("ul").forEach((u) => u.remove());
+  return h(
+    "div",
+    { class: `dw-q${open ? " open" : ""}`, "data-item": q.id },
+    h(
+      "div",
+      { class: "top" },
+      h("span", { class: `kind ${q.design ? "design" : "question"}` }, q.design ? "Design" : "Question"),
+      h("span", { class: "id" }, q.id),
+      h("b", {}, q.title),
+      h("span", { class: "sp" }),
+      h("span", { class: "meta" }, open ? `Blocks ${spec}` : q.status === "answered" ? `Answered${d ? ` in ${d}` : ""}` : "Dropped"),
+    ),
+    body,
+    q.design ? artRow(spec) : null,
+    open ? (redirectNote(q) !== null ? redirectBox(redirectNote(q)!) : answerForm(q, opts)) : answer ? answeredView(q, opts, answer) : null,
+  );
+}
+
+function timelineItem(c: Card, it: DItem, last: boolean): HTMLElement | null {
+  if (it.type === "question") {
+    const q = byId.get(it.id);
+    return q ? timelineQuestion(c.id, q) : null;
+  }
+  if (it.type === "designs") return h("div", { class: "dw-q", "data-item": "designs" }, h("div", { class: "top" }, h("span", { class: "kind design" }, "Design"), h("b", {}, `${designsOf(c.id).length} frame${designsOf(c.id).length === 1 ? "" : "s"}`)), artRow(c.id));
+  const who = it.actor === "user" ? "You" : it.actor === "auto" ? "Spill" : (it.agent ?? "Claude");
+  if (it.type === "change") {
+    const part = PARTS.find(([, t]) => partChanged(c, t));
+    return h(
+      "div",
+      { class: "dw-note" },
+      h("i", {}),
+      h("span", {}, `${who} changed the spec${it.detail ? ` (${it.detail})` : ""}, ${ago(it.at)}`),
+      last && part ? h("button", { class: "link", onclick: () => ((discussPart = part[0]), (discussCompare = true), updateDiscussion(true)) }, "Show") : null,
+    );
+  }
+  if (it.actor === "user") return h("div", { class: "dw-me" }, h("div", { class: "bubble" }, it.update ? h("span", { class: "tag" }, "Update request") : null, it.text));
+  return h("div", { class: `dw-them${it.actor === "auto" ? " auto" : ""}` }, h("span", { class: "av" }), h("div", {}, h("span", { class: "who" }, who, h("span", { class: "when" }, ago(it.at))), h("div", { class: "text" }, it.text)));
+}
+
+async function sendDiscussion(c: Card, input: HTMLTextAreaElement) {
+  const text = input.value.trim();
+  if (!text) return;
+  discussText = "";
+  input.value = "";
+  // S-33: on a done spec what you write asks for an update.
+  const e = await post(`/api/cards/${c.id}/${c.status === "done" ? "update" : "comment"}`, { text });
+  if (e) {
+    discussText = text;
+    discussError = e;
+    updateDiscussion(true);
+  } else {
+    discussError = "";
+    // Your message is the newest item: the timeline follows it to the bottom.
+    discussScroll.set(c.id, 1e9);
+    await load();
+    await fetchDiscussion(c.id);
+    const tl = discussRoot.querySelector(".dw-tl");
+    if (tl) tl.scrollTop = tl.scrollHeight;
+    discussScroll.set(c.id, 1e9);
+  }
+}
+
+function updateDiscussion(force = false) {
+  if (!discussId) return;
+  const c = byId.get(discussId);
+  if (!c) return closeDiscussion();
+  const items = discussItems.get(c.id);
+  const qs = data.cards.filter((q) => q.kind === "question" && timelineSpec(q) === c.id);
+  const key = JSON.stringify([c, items, qs, versionsOf(c).length, designsOf(c.id).map((a) => [a.id, a.v, designHtml.has(`${c.id}/${a.id}@${a.v}`)]), data.checks?.[c.id], discussPart, discussCompare, discussError, [...answerDrafts]]);
+  if (key === discussKey && !force) return;
+  discussKey = key;
+  if (discussAtUntil && Date.now() > discussAtUntil) discussAt = null;
+  const prevTl = discussRoot.querySelector(".dw-tl");
+  const hadFocus = document.activeElement?.classList.contains("dw-input");
+  const input = h("textarea", { class: "dw-input", rows: "1", placeholder: c.status === "done" ? `How should ${c.id} be updated?` : `Discuss ${c.id} with ${c.agent ?? "Claude"}` }) as HTMLTextAreaElement;
+  input.value = discussText;
+  const grow = () => {
+    input.style.height = "auto";
+    input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
   };
-  es.onmessage = (e) => {
-    if (e.data === "change") load();
-  };
-  es.onerror = () => {
-    if (live) {
-      live = false;
-      render();
+  input.oninput = () => ((discussText = input.value), grow());
+  input.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void sendDiscussion(c, input);
     }
   };
+  const lastChange = (items ?? []).findLastIndex((i) => i.type === "change");
+  const rows = (items ?? []).map((it, i) => timelineItem(c, it, i === lastChange)).filter((x): x is HTMLElement => !!x);
+  if (prevTl && !discussAt) discussScroll.set(c.id, prevTl.scrollTop);
+  const tl = h("div", { class: "dw-tl" }, h("div", { class: "dw-col" }, items ? (rows.length ? rows : h("div", { class: "dw-empty" }, `Nothing discussed yet. Write to ${c.agent ?? "Claude"} below.`)) : h("div", { class: "dw-empty" }, "Loading")));
+  const actions = specActions(c, () => discussText);
+  const win = h(
+    "div",
+    { class: "dw-scrim", onmousedown: (e: Event) => e.target === e.currentTarget && closeDiscussion() },
+    h(
+      "div",
+      { class: "dw", role: "dialog", "aria-label": `Discuss ${c.id}` },
+      h(
+        "div",
+        { class: "dw-head" },
+        h("span", { class: "id" }, c.id),
+        h("b", { class: "t" }, c.title),
+        verTag(c),
+        statusPill(c),
+        h("span", { class: "sp" }),
+        h("div", { class: "dw-parts" }, PARTS.map(([label, title]) => h("button", { class: discussPart === label ? "on" : "", onclick: () => ((discussPart = discussPart === label ? null : label), (discussCompare = false), updateDiscussion(true)) }, label, partChanged(c, title) ? h("i", { title: "Changed in the latest version" }) : null))),
+        actions ? h("span", { class: "dw-sep" }) : null,
+        actions ? h("div", { class: "dw-acts" }, actions) : null,
+        h("button", { class: "kb", title: "Close (Esc)", onclick: closeDiscussion }, "x"),
+      ),
+      h("div", { class: "dw-main" }, tl, h("div", { class: "dw-compose" }, h("div", { class: "box" }, input, h("button", { class: "send", title: "Send", onclick: () => void sendDiscussion(c, input) }, svg(`<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 11V3M3.5 6.5L7 3l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`))), discussError ? h("div", { class: "err" }, discussError) : null), partPanel(c)),
+    ),
+  );
+  discussRoot.replaceChildren(win);
+  requestAnimationFrame(() => {
+    grow();
+    const t = discussRoot.querySelector<HTMLElement>(".dw-tl");
+    if (!t) return;
+    const target = discussAt && items ? discussRoot.querySelector<HTMLElement>(`[data-item="${discussAt}"]`) : null;
+    if (target) {
+      // Set directly: scrollIntoView misses while the window is still animating in.
+      const r = target.getBoundingClientRect();
+      const tr = t.getBoundingClientRect();
+      t.scrollTop += r.top - tr.top - Math.max(16, (tr.height - r.height) / 2);
+      target.classList.add("flash");
+      if (!discussAtUntil) discussAtUntil = Date.now() + 1500;
+      else if (Date.now() > discussAtUntil) discussAt = null;
+      discussScroll.set(c.id, t.scrollTop);
+    } else if (!discussAt) t.scrollTop = discussScroll.get(c.id) ?? t.scrollHeight;
+    if (hadFocus || (!prevTl && !discussAt)) input.focus();
+  });
+}
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && discussId && !viewer) closeDiscussion();
+});
+// S-71: no event stream. The app tells the page about its board: "change" when the board files
+// change, "down" when the board process stopped (it is being started again), "up" when it is back.
+function connect() {
+  (window as any).spillBoard = (what: string) => {
+    if (what === "change") load();
+    else if (what === "down") {
+      live = false;
+      render();
+    } else if (what === "up") {
+      live = true;
+      load();
+    }
+  };
+  live = true;
+  render();
 }
 
 window.addEventListener("resize", () => {

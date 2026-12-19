@@ -1,0 +1,14 @@
+{
+  "next": 44,
+  "artboards": [
+    {
+      "id": "ab-1",
+      "title": "Summary panel: the agent's state and Stop",
+      "variant": "",
+      "width": "1240px",
+      "height": "360px",
+      "created": "2026-12-19T12:26:27.626Z",
+      "status": "waiting"
+    }
+  ]
+}

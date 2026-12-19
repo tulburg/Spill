@@ -1,0 +1,41 @@
+{
+  "next": 330,
+  "artboards": [
+    {
+      "id": "ab-73",
+      "title": "Spec viewer: the expand button instead of the comment box",
+      "variant": "",
+      "width": "480px",
+      "height": "560px",
+      "created": "2026-12-19T09:31:39.059Z",
+      "status": "waiting"
+    },
+    {
+      "id": "ab-97",
+      "title": "Discussion window: the timeline is the focus",
+      "variant": "",
+      "width": "1280px",
+      "height": "900px",
+      "created": "2026-12-19T10:24:51.317Z",
+      "status": "waiting"
+    },
+    {
+      "id": "ab-183",
+      "title": "A part slides in from the right: Requirements",
+      "variant": "",
+      "width": "1280px",
+      "height": "900px",
+      "created": "2026-12-19T10:25:37.216Z",
+      "status": "waiting"
+    },
+    {
+      "id": "ab-298",
+      "title": "The canvas: no question cards, badges on specs",
+      "variant": "",
+      "width": "1000px",
+      "height": "420px",
+      "created": "2026-12-19T10:25:53.149Z",
+      "status": "waiting"
+    }
+  ]
+}

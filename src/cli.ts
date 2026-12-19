@@ -1,17 +1,28 @@
 #!/usr/bin/env bun
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Board } from "./board";
+import { toolHelp, toolList } from "./call";
 import { formatLog, logFile, readLog } from "./log";
-import { serve } from "./mcp";
-import { startServer } from "./server";
+import { callTool, setupFiles, setupNext, setupRoot } from "./setup";
+import { runPipe } from "./pipe";
+import { Runner } from "./run";
+import { type Agent, Agents, projectDefault, setProjectDefault } from "./agents";
+import { COMPILED } from "./self";
+import { VERSION, checkUpdate, installUpdate } from "./update";
 import { Store, findSpillDir } from "./store";
 import { event, focusLine, full, summary } from "./tools";
 
 const USAGE = `spill: the spec board, from the terminal
 
+  spill setup                     give this project a board and open it
+  spill call TOOL [--flag value]  run a Spill tool as the agent (@file or - for JSON arguments)
+  spill --version                 the installed version
+  spill update [--check]          install the latest version from GitHub Releases (or only say if there is one)
+  spill help [TOOL]               this list; with TOOL, the Spill tools' flags (\`spill help tools\` lists them)
   spill board                     list every card
   spill show ID                   one card in full
   spill build S-n                 approve a spec and queue it for Claude to build
@@ -25,17 +36,16 @@ const USAGE = `spill: the spec board, from the terminal
   spill logs [--errors] [n]       the diagnostic log: what failed and why (default last 50)
   spill focus                     what Claude is discussing now and next
   spill message text [--file p]   message Claude, not about any card, optionally with files
-  spill app [port]                open the board in a Spill window (adds a window if Spill is open)
-  spill serve [port]              serve the board for a browser (default 4747)
-  spill mcp                       run the MCP server on stdio (for Claude)`;
+  spill app                       open the board in a Spill window (adds a window if Spill is open)
+  spill run                       run this board's agent without the app: it gets each action you take
+  spill agent [list]              the connected agents, their state and the default
+  spill agent add NAME [--stdin | --session] -- COMMAND...   connect an agent: the prompt goes last, on stdin,
+                                  or (--session) it stays open and takes stream-json messages
+  spill agent test NAME           run it once and report whether it is available
+  spill agent remove NAME         disconnect it (its cards stay)
+  spill agent default NAME [--project]   the default agent, app-wide or for this project (none clears it)`;
 
 const TAURI_DIR = join(import.meta.dir, "..", "src-tauri");
-
-// Serve the board for a browser.
-async function serveBoard(store: Store, port: number): Promise<void> {
-  const server = await startServer(store, port);
-  console.log(`Spill board for ${store.config().project || store.dir} at http://localhost:${server.port}`);
-}
 
 // macOS shows an app's icon (Dock, app switcher) only for a bundle, so run the built binary from a
 // minimal Spill.app beside it, refreshed whenever the binary or the icon changes.
@@ -49,46 +59,173 @@ function appBundle(built: string): string {
   mkdirSync(join(app, "Resources"), { recursive: true });
   copyFileSync(built, exe);
   copyFileSync(icon, join(app, "Resources", "icon.icns"));
-  const keys: Record<string, string> = { CFBundleExecutable: "Spill", CFBundleIdentifier: "dev.spill.app", CFBundleName: "Spill", CFBundleDisplayName: "Spill", CFBundleIconFile: "icon", CFBundlePackageType: "APPL", NSHighResolutionCapable: "true" };
+  const keys: Record<string, string> = { CFBundleExecutable: "Spill", CFBundleIdentifier: "co.rhjacobs.spill", CFBundleName: "Spill", CFBundleDisplayName: "Spill", CFBundleIconFile: "icon", CFBundlePackageType: "APPL", NSHighResolutionCapable: "true" };
   const body = Object.entries(keys).map(([k, v]) => (v === "true" ? `  <key>${k}</key><true/>` : `  <key>${k}</key><string>${v}</string>`)).join("\n");
   writeFileSync(join(app, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n${body}\n</dict>\n</plist>\n`);
   return exe;
 }
 
-// S-36 (D-22): one Spill app holds every project window and serves each board itself. Hand this
-// project to the running app, or start the app with it; the app picks a free port unless one is given.
-async function openApp(store: Store, port?: number): Promise<void> {
+// S-36 (D-22): one Spill app holds every project window and runs each board itself (S-71: over a
+// pipe, no port). Hand this project to the running app, or start the app with it.
+// With detach the app starts on its own, and the command returns (spill setup).
+async function openApp(store: Store, detach = false): Promise<void> {
   const root = dirname(store.dir);
   const name = store.config().project || root;
   const handed = await new Promise<boolean>((done) => {
     const s = createConnection(join(homedir(), ".spill", "app.sock"));
-    s.on("connect", () => s.write(`open\t${root}\t${port ?? ""}\n`));
+    s.on("connect", () => s.write(`open\t${root}\t\n`));
     s.on("data", () => (s.end(), done(true)));
     s.on("error", () => done(false));
   });
   if (handed) return console.log(`Opened ${name} in the running Spill app`);
-  const built = join(TAURI_DIR, "target", "debug", "Spill");
-  const cmd = existsSync(built) ? [appBundle(built)] : ["cargo", "run", "--quiet", "--manifest-path", join(TAURI_DIR, "Cargo.toml")];
-  const env = { ...process.env, SPILL_OPEN: root, SPILL_BUN: process.execPath, SPILL_CLI: join(import.meta.dir, "cli.ts"), ...(port ? { SPILL_PORT: String(port) } : {}) };
+  let cmd: string[];
+  let env: Record<string, string | undefined> = { ...process.env, SPILL_OPEN: root };
+  if (COMPILED) {
+    // S-72: the installed spill is Spill.app/Contents/Resources/bin/spill (PATH holds a link to it).
+    const app = join(dirname(realpathSync(process.execPath)), "..", "..", "MacOS", "Spill");
+    if (!existsSync(app)) throw new Error(`the Spill app was not found beside this spill (${app}); run the spill inside Spill.app`);
+    cmd = [app];
+  } else {
+    const built = join(TAURI_DIR, "target", "debug", "Spill");
+    cmd = existsSync(built) ? [appBundle(built)] : ["cargo", "run", "--quiet", "--manifest-path", join(TAURI_DIR, "Cargo.toml")];
+    env = { ...env, SPILL_BUN: process.execPath, SPILL_CLI: join(import.meta.dir, "cli.ts") };
+  }
   console.log(`Opening ${name} in Spill`);
+  if (detach) {
+    if (cmd[0] === "cargo" && !Bun.which("cargo")) throw new Error("the Spill app is not built and cargo is not installed");
+    return void spawn(cmd[0], cmd.slice(1), { env, detached: true, stdio: "ignore" }).unref();
+  }
   const child = Bun.spawn(cmd, { env, stdout: "inherit", stderr: "inherit" });
   process.exit(await child.exited);
+}
+
+// S-74: the connected agents. App-wide, so it works outside a project too; --project needs one.
+async function agentCommand(args: string[]): Promise<void> {
+  const agents = new Agents();
+  const [sub, name] = args;
+  const project = () => new Store(findSpillDir(process.cwd()));
+  const line = (a: Agent, def?: string) =>
+    `${a.name === def ? "*" : " "} ${a.name.padEnd(14)} ${(a.state ?? "not tested").padEnd(14)} ${a.session ? "(stays open) " : a.input === "stdin" ? "(prompt on stdin) " : ""}${a.command.join(" ")}${a.error ? `\n                  ${a.error}` : ""}`;
+  switch (sub) {
+    case "add": {
+      const dash = args.indexOf("--");
+      if (!name || name === "--" || dash < 0) throw new Error("Usage: spill agent add NAME [--stdin | --session] -- COMMAND [ARGS...]");
+      const opts = args.slice(0, dash);
+      const a = agents.add(name, args.slice(dash + 1), opts.includes("--stdin") ? "stdin" : "arg", opts.includes("--session"));
+      console.log(`Connected ${a.name}: ${a.command.join(" ")}${agents.appDefault() === a.name ? " (default)" : ""}\nTest it with: spill agent test ${a.name}`);
+      return;
+    }
+    case "remove":
+      if (!name) throw new Error("Usage: spill agent remove NAME");
+      agents.remove(name);
+      return console.log(`Disconnected ${name}; its cards stay`);
+    case "test": {
+      if (!name) throw new Error("Usage: spill agent test NAME");
+      console.log(`Testing ${name}...`);
+      const a = await agents.test(name);
+      if (a.state !== "available") throw new Error(`${name} is not available: ${a.error}`);
+      return console.log(`${name} is available`);
+    }
+    case "default": {
+      const proj = args.includes("--project");
+      if (!name || name.startsWith("--")) {
+        const p = proj || existsSync(join(process.cwd(), ".spill")) ? projectDefault(project()) : undefined;
+        return console.log(p ? `${p} (this project)` : (agents.appDefault() ?? "No agent connected"));
+      }
+      if (proj) {
+        setProjectDefault(project(), name === "none" ? null : name, agents);
+        return console.log(name === "none" ? "This project uses the app's default agent again" : `${name} is this project's default agent`);
+      }
+      agents.setDefault(name);
+      return console.log(`${name} is the default agent`);
+    }
+    case "list":
+    case undefined: {
+      const all = agents.list();
+      if (!all.length) return console.log("No agents connected. Connect one with: spill agent add NAME -- COMMAND");
+      let def = agents.appDefault();
+      try {
+        def = projectDefault(project()) ?? def;
+      } catch {}
+      return console.log(`  ${"name".padEnd(14)} ${"state".padEnd(14)} command\n${all.map((a) => line(a, def)).join("\n")}\n(* = the default here)`);
+    }
+    default:
+      throw new Error("Usage: spill agent [list|add|remove|test|default] ...");
+  }
+}
+
+// S-62: everything "setup spill" needs, in one command the agent runs.
+async function setup(open: boolean): Promise<void> {
+  const root = setupRoot(process.cwd());
+  const did = setupFiles(root);
+  const store = new Store(join(root, ".spill"));
+  console.log(`Spill is set up in ${root}\n${did.join("\n") || "Every file was already there; nothing changed"}`);
+  if (open) await openApp(store, true).catch((e) => console.log(`The app did not open: ${e.message}`));
+  console.log(`\n${setupNext(new Board(store, "claude").blank())}`);
 }
 
 function main(argv: string[]): void {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
-    console.log(USAGE);
+    // S-70 req 3: `spill help tools` lists the agent's tools; `spill help TOOL` gives one tool's flags.
+    const t = cmd === "help" ? rest[0] : undefined;
+    console.log(!t ? USAGE : t === "tools" ? toolList() : toolHelp(t));
     return;
   }
+  const fail = (e: Error) => {
+    console.error(e.message);
+    process.exit(1);
+  };
+  // S-69: the version stamped into this build, and the update from GitHub Releases.
+  if (cmd === "--version" || cmd === "version") return void console.log(VERSION);
+  if (cmd === "update") {
+    checkUpdate()
+      .then(async (r) => {
+        if (!r) return console.log(`Spill ${VERSION} is the latest version.`);
+        if (rest.includes("--check")) return console.log(`Spill ${r.version} is available (you have ${VERSION}): ${r.page}`);
+        console.log(await installUpdate(r));
+      })
+      .catch(fail);
+    return;
+  }
+  if (cmd === "setup") return void setup(!rest.includes("--no-open")).catch(fail);
+  if (cmd === "agent") return void agentCommand(rest).catch(fail);
   const store = new Store(findSpillDir(process.cwd()));
-  if (cmd === "mcp") {
-    serve(store);
+  // S-75: run the project's agent without the app: hand it each action on the board until stopped.
+  if (cmd === "run") {
+    const runner = new Runner(store);
+    const a = runner.agent();
+    if (!a) return fail(new Error("No agent connected. Connect one with: spill agent add NAME -- COMMAND"));
+    console.log(`Running ${a.name} for this board: it gets each action you take. Ctrl-C stops.`);
+    let last = "";
+    const report = () => {
+      const s = runner.status();
+      const line = s ? `${s.agent} ${s.state}${s.spec ? ` ${s.spec}` : ""}${s.question ? ` on ${s.question}` : ""}${s.error ? `: ${s.error}` : ""}` : "";
+      if (line && line !== last) console.log((last = line));
+    };
+    runner.start();
+    setInterval(report, 500);
+    process.on("SIGINT", () => {
+      runner.close();
+      process.exit(0);
+    });
     return;
   }
-  if (cmd === "serve" || cmd === "app") {
-    const run = cmd === "app" ? openApp(store, rest[0] ? Number(rest[0]) : undefined) : serveBoard(store, Number(rest[0] ?? process.env.SPILL_PORT ?? 4747));
-    run.catch((e) => {
+  if (cmd === "call") {
+    if (rest[0] && (rest[1] === "--help" || rest[1] === "-h")) return void console.log(toolHelp(rest[0]));
+    callTool(store, rest[0], rest.slice(1))
+      .then((r) => (r.ok ? console.log(r.text) : fail(new Error(r.text))))
+      // A pipe left open by the caller must not keep the process alive.
+      .then(() => process.exit(0), fail);
+    return;
+  }
+  // S-71: the app runs one of these per open project and talks to it over stdin and stdout.
+  if (cmd === "board-pipe") {
+    runPipe(store);
+    return;
+  }
+  if (cmd === "app") {
+    openApp(store).catch((e) => {
       console.error(e.message);
       process.exit(1);
     });

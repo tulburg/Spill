@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Spill",
   "version": "0.1.0",
-  "identifier": "dev.spill.app",
+  "identifier": "co.rhjacobs.spill",
   "build": {
     "frontendDist": "../ui"
   },

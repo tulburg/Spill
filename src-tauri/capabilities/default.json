@@ -2,6 +2,6 @@
   "identifier": "default",
   "description": "Lets each project window's board page drag the window from its header.",
   "windows": ["*"],
-  "remote": { "urls": ["http://localhost:*"] },
+  "remote": { "urls": ["spill://localhost/*"] },
   "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

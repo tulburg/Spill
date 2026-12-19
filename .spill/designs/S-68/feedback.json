@@ -1,0 +1,44 @@
+{
+  "next": 3,
+  "nextNote": 1,
+  "pins": [
+    {
+      "n": 1,
+      "artboard": "ab-1",
+      "x": 555,
+      "y": 523,
+      "text": "I do not like this design. Once we open the spec in the discussion window, whatever brought it here must be the focus, not the spec again or its acceptance or checks, those can already be since in the first view. Here, the main focus is the chat window. So everything should be in the centeralized chat design, at the center of the window. The acceptance and others can then be popup in from the right if and when they are clicked. The designs are always the biggest part of the discussion, so they don’t need their own tabs, I’ve always thought of the design thumbnails too small in the previous view, now they don’t need to exist like that anymore, They can be 400px width and scrolling horizontally on the timeline design. Same with questions, i like they way do don’t just have the title, they have bit of explanation whenever you open the questions from the board, now they can show all that on the timeline. This also means that on the Spill board, questions don’t appear there anymore, since any spec that has a questions will just open directly in the discussion window with the question right there on the timeline. Same with one that needs a design approved. These are the changes in version 1, and i bet we need to design the spec card differently since there’s no special question or design question card anymore, we need a badge indicator on the card to differentiate between a questions block and a design block",
+      "at": "2026-12-19T10:24:09.460Z",
+      "replies": [
+        {
+          "by": "claude",
+          "text": "Redrawn. The window is now a centered chat timeline (frame 1): messages, Claude's change notes, the design sign-off as a row of 400px frames that scrolls sideways, and questions in full with their explanation and options. The spec's parts are buttons in the header and slide in from the right only when clicked (frame 2). Question and design cards leave the canvas; spec cards carry a Question or Design badge, and clicking one opens the window at that item (frame 3). S-68's requirements are rewritten to match (reqs 2, 3, 5, 6, 7, 10, 11). One thing left open: whether decision cards leave the canvas too (Q-71).",
+          "at": "2026-12-19T10:26:19.951Z"
+        }
+      ],
+      "resolved": "2026-12-19T10:26:19.951Z"
+    },
+    {
+      "n": 2,
+      "artboard": "ab-97",
+      "x": 1008,
+      "y": 119,
+      "text": "fully rounded",
+      "at": "2026-12-19T10:27:18.755Z",
+      "replies": [
+        {
+          "by": "claude",
+          "text": "Your message bubble is fully rounded now (20px on every corner, no flat tail corner), in both window frames.",
+          "at": "2026-12-19T10:32:06.360Z"
+        }
+      ],
+      "resolved": "2026-12-19T10:32:06.360Z"
+    }
+  ],
+  "notes": [],
+  "reviews": {},
+  "chosen": {
+    "variant": "",
+    "at": "2026-12-19T10:34:03.617Z"
+  }
+}
