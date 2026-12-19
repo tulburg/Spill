@@ -104,7 +104,8 @@ export class Agents {
       else error = (err.trim() || out.trim() || (p.signalCode ? `stopped after ${timeoutMs / 1000} s with no answer` : `exited with code ${code} and no answer`)).split("\n").slice(-3).join(" ").slice(0, 300);
     } catch (e) {
       const m = (e as Error).message;
-      error = /ENOENT/.test(m) ? `command not found: ${a.command[0]}` : m;
+      // The compiled binary says "Executable not found in $PATH" where bun from source says ENOENT.
+      error = /ENOENT|Executable not found/.test(m) ? `command not found: ${a.command[0]}` : m;
     }
     const f = this.read();
     const updated = { ...a, state, error, testedAt: new Date().toISOString() };
