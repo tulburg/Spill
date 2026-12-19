@@ -1357,3 +1357,4 @@ button.fix:disabled { border-color: var(--border); color: var(--faint); cursor: 
 .update-bar .sub { color: var(--muted); }
 .update-bar .sp { flex: 1; }
 .update-bar a { color: var(--text-2); font-size: 12px; }
+.update-bar b, .update-bar .sub, .update-bar a, .update-bar .btn { white-space: nowrap; }
