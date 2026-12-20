@@ -9,7 +9,7 @@ import { parseFlags, findTool, runTool, toolHelp, toolList } from "../src/call";
 import { boardHandler } from "../src/server";
 import { answer } from "../src/pipe";
 import { COMPILED, selfCommand } from "../src/self";
-import { Agents, agentFor, projectDefault, setProjectDefault } from "../src/agents";
+import { Agents, agentFor, parallelLimit, projectDefault, setParallelLimit, setProjectDefault, splitCommand } from "../src/agents";
 import { Runner, agentsLine, readStatus, workPrompt } from "../src/run";
 import { lineDiff } from "../src/diff";
 import { TOOLS } from "../src/tools";
@@ -1575,6 +1575,17 @@ describe("connected agents (S-74)", () => {
     expect(() => setProjectDefault(store, "nope", a)).toThrow("connect it first");
   });
 
+  test("S-39 v2: Settings splits a typed command and keeps the build limit at 1 to 3", () => {
+    expect(splitCommand(`opencode run -m "ollama/qwen 3" 'a b'`)).toEqual(["opencode", "run", "-m", "ollama/qwen 3", "a b"]);
+    expect(splitCommand("  ")).toEqual([]);
+    expect(parallelLimit(store)).toBe(3);
+    setParallelLimit(store, 2);
+    expect(parallelLimit(store)).toBe(2);
+    expect(() => setParallelLimit(store, 4)).toThrow("1, 2 or 3");
+    expect(() => setParallelLimit(store, 0)).toThrow("1, 2 or 3");
+    expect(parallelLimit(store)).toBe(2);
+  });
+
   test("a spec card keeps the agent it names", () => {
     const id = claude.draftSpec({ title: "x" }).id;
     const c = store.get(id);
@@ -1833,6 +1844,38 @@ describe("several agents, a lead and sub-agents (S-76)", () => {
       else process.env.SPILL_AGENT = old;
     }
   };
+
+  test("v2: up to the board's limit build at once across agents, and assigning past it is refused", () => {
+    const specs = [1, 2, 3, 4].map((n) => claude.draftSpec({ title: `p${n}` }));
+    for (const c of specs) user.build({ id: c.id });
+    const agents = ["lead", "a1", "a2", "a3"];
+    as("lead", () => claude.assign({ id: specs[1].id, agent: "a1" }, agents));
+    as("lead", () => claude.assign({ id: specs[2].id, agent: "a2" }, agents));
+    as("lead", () => claude.setStatus({ id: specs[0].id, status: "active" }));
+    as("a1", () => claude.setStatus({ id: specs[1].id, status: "active" }));
+    as("a2", () => claude.setStatus({ id: specs[2].id, status: "active" }));
+    expect(store.all().filter((c) => c.status === "active").length).toBe(3);
+    expect(() => as("lead", () => claude.assign({ id: specs[3].id, agent: "a3" }, agents))).toThrow("up to 3 specs at once");
+    expect(() => as("a3", () => claude.setStatus({ id: specs[3].id, status: "active" }))).toThrow("up to 3 at once");
+    expect(store.get(specs[3].id).status).toBe("queued");
+    as("a1", () => claude.setStatus({ id: specs[1].id, status: "done" }));
+    as("lead", () => claude.assign({ id: specs[3].id, agent: "a3" }, agents));
+    as("a3", () => claude.setStatus({ id: specs[3].id, status: "active" }));
+    const ag = list();
+    ag.add("lead", ["x"]);
+    expect(agentsLine(store, ag, "lead")).toContain("Building 3 of up to 3 at once");
+    as("a3", () => claude.setStatus({ id: specs[3].id, status: "done" }));
+    const late = claude.draftSpec({ title: "late" });
+    const early = claude.draftSpec({ title: "early" });
+    const parent = claude.draftSpec({ title: "overview" });
+    claude.link({ from: early.id, type: "depends_on", to: parent.id });
+    user.build({ id: early.id });
+    user.build({ id: late.id });
+    user.build({ id: parent.id });
+    expect(agentsLine(store, ag, "lead")).toContain(`in Build order: ${early.id}, ${late.id};`);
+    setParallelLimit(store, 1);
+    expect(() => as("lead", () => claude.assign({ id: specs[1].id, agent: "a1" }, agents))).toThrow();
+  });
 
   test("events say which agent acted, and comments are signed with its name", () => {
     const s = as("codex", () => claude.draftSpec({ title: "x" }));

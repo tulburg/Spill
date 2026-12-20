@@ -194,7 +194,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "spill_comment",
-    description: 'Add a comment to a card\'s thread. On a spec this is its discussion (S-68): the user writes to you in the spec\'s discussion window, which reaches your inbox as a comment on that spec, and you answer there with spill_comment on the same spec. On an active spec, "Req 2 done" or "Reqs 1-3 done" moves its progress bar.',
+    description: 'Add a comment to a card\'s thread. On a spec this is its discussion (S-68): the user writes to you in the spec\'s discussion window, which reaches your inbox as a comment on that spec, and you answer there with spill_comment on the same spec. On an active spec, "Req 2 done" or "Reqs 1-3 done" moves its progress bar. Write in Markdown (headings, lists, checklists, code, links): the app shows it formatted.',
     inputSchema: { type: "object", properties: { id: str, text: str }, required: ["id", "text"] },
     run: (b, a) => {
       const c = b.comment(a);
@@ -378,7 +378,7 @@ export const TOOLS: Tool[] = [
   {
     name: "spill_reply",
     description:
-      "Answer a board-level message from the user (inbox lines with action \"message\"). Goes to the latest thread still waiting on you, or to thread (the time an inbox line gives, \"in thread of YYYY-MM-DD HH:MM\"). The reply shows in that thread's card by the app's message button; missed replies leave a badge there.",
+      "Answer a board-level message from the user (inbox lines with action \"message\"). Goes to the latest thread still waiting on you, or to thread (the time an inbox line gives, \"in thread of YYYY-MM-DD HH:MM\"). The reply shows in that thread's card by the app's message button; missed replies leave a badge there. Write in Markdown (headings, lists, checklists, code, links): the app shows it formatted.",
     inputSchema: { type: "object", properties: { text: str, thread: { ...str, description: "Thread to answer, by its first message's time; default the latest open thread" } }, required: ["text"] },
     run: (b, a) => (b.message(a.text, [], a.thread), "Replied"),
   },

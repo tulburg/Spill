@@ -3,7 +3,7 @@ import { connect } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Board } from "./board";
-import { Agents, agentFor, projectDefault } from "./agents";
+import { Agents, agentFor, parallelLimit, projectDefault, setParallelLimit, setProjectDefault, splitCommand } from "./agents";
 import { type Runner, readStatuses } from "./run";
 import { Designs } from "./designs";
 import { writeLog } from "./log";
@@ -12,6 +12,8 @@ import type { Card, Store } from "./store";
 // S-72: the page's files and the version are bundled, so the installed binary serves them too.
 import INDEX_HTML from "../ui/index.html" with { type: "text" };
 import APP_CSS from "../ui/app.css" with { type: "text" };
+// S-68 req 18: RichText.md's own styles, themed by app.css.
+import RICH_CSS from "richtext.md/richtext.css" with { type: "text" };
 import LOGO_SVG from "../ui/logo.svg" with { type: "text" };
 import { VERSION, checkUpdate, installedApp, installUpdate } from "./update";
 import { COMPILED } from "./self";
@@ -210,6 +212,7 @@ export function boardHandler(store: Store, onChange: () => void = () => {}, runn
   const routes = logged({
       "/": () => asset("index.html", INDEX_HTML, "text/html;charset=utf-8"),
       "/app.css": () => asset("app.css", APP_CSS, "text/css;charset=utf-8"),
+      "/richtext.css": () => new Response(RICH_CSS, { headers: { "content-type": "text/css;charset=utf-8" } }),
       "/logo.svg": () => asset("logo.svg", LOGO_SVG, "image/svg+xml"),
       "/app.js": async () => new Response(await bundle(), { headers: { "content-type": "text/javascript" } }),
       "/api/board": () => json({ project: store.config().project, agents: Object.values(readStatuses(store)), tasks: store.tasks(), cards: store.all(), focus: store.focus(), checks: store.checks(), todos: store.todos(), files: store.files(), rejections: new Board(store, "user").rejections().map((r) => ({ id: r.card.id, reason: r.reason, at: r.at })), events: recentEvents(store), versions: Object.fromEntries(store.all().filter((c) => c.kind === "spec" && store.versions(c.id).length).map((c) => [c.id, new Board(store, "user").versions(c)])), messages: store.events().filter((e) => e.card === "-" && (e.action === "message" || e.action === "reply")), messageState: store.messageState(), root: dirname(store.dir), designs: designSummary(), feedback: feedbackSummary(), approvedDesigns: approvedSummary(), specVersions: Object.fromEntries(store.all().filter((c) => c.kind === "spec").map((c) => [c.id, new Board(store, "user").version(c)])), blank: new Board(store, "user").blank() }),
@@ -326,9 +329,32 @@ export function boardHandler(store: Store, onChange: () => void = () => {}, runn
           }),
       },
       // S-74: the connected agents and which one this project uses by default.
-      "/api/agents": () => {
-        const agents = new Agents();
-        return json({ agents: agents.list(), default: agentFor(store, undefined, agents)?.name ?? null, projectDefault: projectDefault(store) ?? null });
+      // S-39 v2 req 9: the Settings Agents section adds, removes, tests and picks the project's default,
+      // and sets how many specs may build at once (1 to 3, S-76 req 5).
+      "/api/agents": {
+        GET: () => {
+          const agents = new Agents();
+          return json({ agents: agents.list(), default: agentFor(store, undefined, agents)?.name ?? null, projectDefault: projectDefault(store) ?? null, parallel: parallelLimit(store) });
+        },
+        POST: async (req: Request) => {
+          const b = (await req.json().catch(() => ({}))) as { action?: string; name?: string; command?: string; parallel?: number };
+          const agents = new Agents();
+          try {
+            const name = String(b.name ?? "").trim();
+            if (b.action === "add") agents.add(name, splitCommand(String(b.command ?? "")));
+            else if (b.action === "remove") {
+              agents.remove(name);
+              if (projectDefault(store) === name) setProjectDefault(store, null, agents);
+            } else if (b.action === "test") return json({ ok: true, agent: await agents.test(name, 60_000) });
+            else if (b.action === "default") setProjectDefault(store, name, agents);
+            else if (b.action === "parallel") setParallelLimit(store, Number(b.parallel));
+            else throw new Error("Unknown action");
+            onChange();
+            return json({ ok: true });
+          } catch (e) {
+            return json({ error: (e as Error).message }, 400);
+          }
+        },
       },
       // S-75: the user's Stop on the agent's current work.
       "/api/agent/stop": {

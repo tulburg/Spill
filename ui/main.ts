@@ -2,6 +2,7 @@ import { type DiffLine, lineDiff } from "../src/diff";
 import type { Card, CheckRun, Focus, SpillEvent, Version } from "../src/store";
 import { type Thread, threads } from "../src/threads";
 import { pendingUpdate } from "../src/updates";
+import { type Inline, type RichTextEditor, createEditor, numberLines, parseInline, parseMarkdown } from "richtext.md";
 
 interface AgentStatus {
   agent: string;
@@ -2703,6 +2704,46 @@ function markdown(src: string): HTMLElement {
   return el;
 }
 
+// S-68 req 17: a message shown as Markdown, in RichText.md's own look (its line types and classes),
+// without an editor per message.
+function richView(src: string, cls = ""): HTMLElement {
+  const lines = parseMarkdown(src.trim());
+  const nums = numberLines(lines);
+  const el = h("div", { class: `rt-editor rt-view${cls ? ` ${cls}` : ""}` });
+  lines.forEach((l, i) => {
+    const row = document.createElement("div");
+    row.className = "rt-line";
+    row.dataset.type = l.type;
+    if (l.type === "ul" || l.type === "ol" || l.type === "task") {
+      row.dataset.indent = String(l.indent ?? 0);
+      row.style.setProperty("--rt-indent", String(l.indent ?? 0));
+    }
+    if (l.type === "ol") row.dataset.n = String(nums[i] ?? l.start ?? 1);
+    if (l.type === "task" && l.checked) row.dataset.checked = "";
+    if (l.type === "code") row.textContent = l.text;
+    else if (l.type !== "hr") appendInline(row, parseInline(l.text));
+    if (!row.childNodes.length && l.type !== "hr") row.appendChild(document.createElement("br"));
+    el.appendChild(row);
+  });
+  return el;
+}
+function appendInline(parent: Node, toks: Inline[]) {
+  for (const t of toks) {
+    if (typeof t === "string") parent.appendChild(document.createTextNode(t));
+    else if (t.tag === "code") parent.appendChild(h("code", {}, t.text));
+    else {
+      const e = document.createElement(t.tag);
+      if (t.tag === "a" && /^(https?:|mailto:)/i.test(t.href)) {
+        e.setAttribute("href", t.href);
+        e.setAttribute("target", "_blank");
+        e.setAttribute("rel", "noreferrer");
+      }
+      appendInline(e, t.kids);
+      parent.appendChild(e);
+    }
+  }
+}
+
 const LINK_LABEL: Record<string, string> = { blocked_by: "Blocked by", blocks: "Blocks", depends_on: "Depends on", answers: "Answers", answered_by: "Answered by", follows: "Follows", followed_by: "Followed by", replaces: "Replaces", replaced_by: "Replaced by", deletes: "Deletes" };
 
 // S-33: an update the user asked for on a done spec, until Claude acts on it.
@@ -2783,7 +2824,7 @@ function sheetActivity(c: Card): HTMLElement {
         "div",
         { class: `ev ${e.actor}${seen && !seen.has(key(e)) ? " fresh" : ""}` },
         h("span", { class: `who ${e.actor}` }, e.actor === "user" ? "You" : e.actor === "auto" ? "Auto" : "Claude"),
-        h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, verb[e.action] ?? e.action), h("span", { class: "a" }, ago(e.at))), e.detail ? (e.action === "status" ? status(e.detail) : h("div", { class: "d" }, e.detail)) : null),
+        h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, verb[e.action] ?? e.action), h("span", { class: "a" }, ago(e.at))), e.detail ? (e.action === "status" ? status(e.detail) : ["comment", "update_request", "redirect"].includes(e.action) ? h("div", { class: "d" }, richView(e.detail)) : h("div", { class: "d" }, e.detail)) : null),
       ),
     ),
     building
@@ -3275,7 +3316,7 @@ function projectMenu(): HTMLElement {
 // ---------- settings (S-39) ----------
 type Theme = "system" | "light" | "dark";
 let settingsOpen = false;
-let settingsTab: "general" | "appearance" = "general";
+let settingsTab: "general" | "agents" | "appearance" = "general";
 // Starts from what index.html applied before first paint, so the shared setting can undo it.
 let theme: Theme = (document.documentElement.dataset.theme as Theme | undefined) ?? "system";
 let spillVersion = "";
@@ -3314,9 +3355,13 @@ async function syncSettings() {
 }
 syncSettings();
 setInterval(syncSettings, 3000);
-function openSettings(tab: "general" | "appearance" = "general") {
+// The panel fades in only when it opens, not on every redraw (no blink when switching sections).
+let settingsEnter = false;
+function openSettings(tab: typeof settingsTab = "general") {
+  settingsEnter = !settingsOpen;
   settingsOpen = true;
   settingsTab = tab;
+  if (tab === "agents") void loadAgents();
   menuOpen = false;
   render();
 }
@@ -3330,67 +3375,158 @@ function pickTheme(t: Theme) {
   post("/api/settings", { theme: t });
   render();
 }
+// S-39 v2: Settings is a sidebar of sections and a content pane that scrolls on its own. Every setting
+// is one row: a label, an optional help line, and its control on the right.
+type AgentRow = { name: string; command: string[]; state?: string; error?: string };
+let agentsInfo: { agents: AgentRow[]; default: string | null; projectDefault: string | null; parallel: number } | null = null;
+let agentsError = "";
+const agentsTesting = new Set<string>();
+let agentDraft = { name: "", command: "" };
+async function loadAgents() {
+  try {
+    agentsInfo = await (await fetch("/api/agents")).json();
+  } catch {}
+  if (settingsOpen) render();
+}
+async function agentAction(body: Record<string, unknown>) {
+  const r = await fetch("/api/agents", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+  const j = r ? await r.json().catch(() => ({})) : { error: "Spill did not answer" };
+  agentsError = j.error ?? "";
+  await loadAgents();
+  return !j.error;
+}
+async function testAgent(name: string) {
+  agentsTesting.add(name);
+  render();
+  await agentAction({ action: "test", name });
+  agentsTesting.delete(name);
+  render();
+}
+function stRow(label: string, help: string | null, ...control: (Node | string | null)[]): HTMLElement {
+  return h("div", { class: "st-row" }, h("div", { class: "st-lbl" }, h("span", { class: "k" }, label), help ? h("span", { class: "help" }, help) : null), h("div", { class: "v" }, ...control));
+}
+function stGroup(title: string, help: string | null, ...rows: (HTMLElement | null)[]): HTMLElement {
+  return h("section", { class: "st-sec" }, h("div", { class: "st-sec-head" }, h("b", {}, title), help ? h("span", {}, help) : null), h("div", { class: "st-group" }, ...rows));
+}
+function stSegment<T extends string | number>(options: [T, string][], value: T, pick: (v: T) => void): HTMLElement {
+  return h("div", { class: "st-seg", role: "radiogroup" }, options.map(([v, label]) => h("button", { class: v === value ? "on" : "", role: "radio", "aria-checked": String(v === value), onclick: () => pick(v) }, label)));
+}
+const ST_ICONS: Record<string, string> = {
+  general: "M3 4h10M3 8h10M3 12h6",
+  agents: "M5 6.5a1.8 1.8 0 1 0 0-.01M11 6.5a1.8 1.8 0 1 0 0-.01M2 13c.5-2 1.8-3 3-3s2.5 1 3 3M8 13c.5-2 1.8-3 3-3s2.5 1 3 3",
+  appearance: "M8 2.5a5.5 5.5 0 1 0 0 11zM8 2.5a5.5 5.5 0 1 1 0 11",
+};
 function settingsPanel(): HTMLElement {
-  const tab = (key: "general" | "appearance", label: string) =>
-    h("button", { class: `st-tab${settingsTab === key ? " on" : ""}`, onclick: () => ((settingsTab = key), render()) }, label);
-  const row = (label: string, ...value: (Node | string | null)[]) => h("div", { class: "st-row" }, h("span", { class: "k" }, label), h("span", { class: "v" }, ...value));
+  const enter = settingsEnter;
   const n = (kind: string) => data.cards.filter((c) => c.kind === kind).length;
   const plural = (k: number, word: string) => `${k} ${word}${k === 1 ? "" : "s"}`;
-  const lastClaude = data.events.findLast((e) => e.actor === "claude")?.at;
-  const recent = !!lastClaude && Date.now() - new Date(lastClaude).getTime() < 30 * 60 * 1000;
-  const general = h(
-    "div",
-    { class: "st-body" },
-    h(
-      "div",
-      { class: "st-project" },
-      h("img", { src: "/logo.svg", alt: "" }),
-      h("div", { class: "nm" }, h("b", {}, data.project || "Spill"), data.root ? h("span", { class: "mono" }, data.root.replace(/^\/Users\/[^/]+/, "~")) : null),
-      h("button", { class: "btn", onclick: () => post("/api/open-folder", { what: "project" }) }, "Show in Finder"),
+  const mono = (t: string) => h("span", { class: "mono" }, t);
+  const home = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
+  const general = [
+    stGroup(
+      "Project",
+      null,
+      stRow("Name", null, data.project || "Spill"),
+      stRow("Folder", null, data.root ? mono(home(data.root)) : null, h("button", { class: "btn", onclick: () => post("/api/open-folder", { what: "project" }) }, "Show in Finder")),
+      stRow("Board", "Kept in .spill/ in the project folder", `${plural(n("spec"), "spec")}, ${plural(n("question"), "question")}, ${plural(n("decision"), "decision")}`),
     ),
-    h(
-      "div",
-      { class: "st-group" },
-      row("Board", h("span", { class: "mono" }, ".spill/")),
-      row("Cards", `${plural(n("spec"), "spec")}, ${plural(n("question"), "question")}, ${plural(n("decision"), "decision")}`),
-      row(
-        "Claude",
-        h("i", { class: `st-dot${recent ? " on" : ""}` }),
-        recent ? "Connected" : "Not connected recently",
-        lastClaude ? h("span", { class: "st-faint" }, `last seen ${ago(lastClaude)}`) : null,
-      ),
-      row("Version", h("span", { class: "mono" }, spillVersion || "-")),
-      row(
+    stGroup(
+      "Spill",
+      null,
+      stRow("Version", null, mono(spillVersion || "-")),
+      stRow(
         "Command",
-        spillCli ? h("span", { class: "mono" }, `spill (${spillCli.replace(/^\/Users\/[^/]+/, "~")})`) : "spill is not on your PATH",
+        "Agents and your terminal reach the board through it",
+        spillCli ? mono(home(spillCli)) : "Not on your PATH",
         spillCli ? null : h("button", { class: "btn", onclick: () => void linkCli() }, "Add to PATH"),
         cliNote ? h("span", { class: "st-faint" }, cliNote) : null,
       ),
     ),
-  );
-  const tile = (key: Theme, label: string, preview: HTMLElement) =>
-    h("button", { class: `st-theme${theme === key ? " on" : ""}`, onclick: () => pickTheme(key) }, preview, h("span", {}, label));
-  const mini = (mode: "l" | "d") => h("div", { class: `pv pv-${mode}` }, h("i", {}), h("i", {}), h("i", { class: "amb" }));
-  const appearance = h(
-    "div",
-    { class: "st-body" },
-    h("div", { class: "st-head" }, h("b", {}, "Theme"), h("span", {}, "Applies to every project window.")),
-    h(
+  ];
+  const info = agentsInfo;
+  const agentRow = (a: AgentRow) => {
+    const testing = agentsTesting.has(a.name);
+    const isDefault = info?.default === a.name;
+    const state = testing
+      ? h("span", { class: "st-tag" }, "Testing")
+      : a.state === "available"
+        ? h("span", { class: "st-tag ok" }, "Available")
+        : a.state === "not available"
+          ? h("span", { class: "st-tag no" }, "Not available")
+          : h("span", { class: "st-tag" }, "Not tested");
+    return h(
       "div",
-      { class: "st-themes" },
-      tile("system", "System", h("div", { class: "pv-split" }, mini("l"), mini("d"))),
-      tile("light", "Light", mini("l")),
-      tile("dark", "Dark", mini("d")),
+      { class: "st-row st-agent" },
+      h(
+        "div",
+        { class: "st-lbl" },
+        h("span", { class: "k" }, a.name, isDefault ? h("span", { class: "st-tag" }, "Default") : null),
+        h("span", { class: "help mono" }, a.command.join(" ")),
+        a.state === "not available" && a.error && !testing ? h("span", { class: "help err" }, a.error) : null,
+      ),
+      h(
+        "div",
+        { class: "v" },
+        state,
+        isDefault ? null : h("button", { class: "btn", onclick: () => void agentAction({ action: "default", name: a.name }) }, "Make default"),
+        h("button", { class: "btn", disabled: testing, onclick: () => void testAgent(a.name) }, a.state === "not available" ? "Test again" : "Test"),
+        h("button", { class: "btn", onclick: () => void agentAction({ action: "remove", name: a.name }) }, "Remove"),
+      ),
+    );
+  };
+  const nameIn = h("input", { class: "st-in", placeholder: "Name", value: agentDraft.name, oninput: (e: Event) => (agentDraft.name = (e.target as HTMLInputElement).value) }) as HTMLInputElement;
+  const cmdIn = h("input", { class: "st-in mono", placeholder: "Command that starts it", value: agentDraft.command, oninput: (e: Event) => (agentDraft.command = (e.target as HTMLInputElement).value) }) as HTMLInputElement;
+  const add = async () => {
+    if (await agentAction({ action: "add", name: agentDraft.name, command: agentDraft.command })) {
+      const name = agentDraft.name.trim();
+      agentDraft = { name: "", command: "" };
+      void testAgent(name);
+    } else render();
+  };
+  cmdIn.onkeydown = nameIn.onkeydown = (e: KeyboardEvent) => e.key === "Enter" && void add();
+  const agents = [
+    stGroup(
+      "Agents for this project",
+      "The default is the main agent. It assigns queued specs to the others.",
+      ...(info ? info.agents.map(agentRow) : [h("div", { class: "st-row" }, h("span", { class: "st-faint" }, "Loading"))]),
+      info && !info.agents.length ? h("div", { class: "st-row" }, h("span", { class: "st-faint" }, "No agents connected yet. Add one below.")) : null,
+      h("div", { class: "st-row st-add" }, nameIn, cmdIn, h("button", { class: "btn primary", onclick: () => void add() }, "Add")),
+      agentsError ? h("div", { class: "st-row" }, h("span", { class: "help err" }, agentsError)) : null,
     ),
-  );
+    stGroup(
+      "Builds",
+      null,
+      stRow("Specs building at once", "The main agent decides which agent builds what.", stSegment([1, 2, 3].map((v) => [v, String(v)] as [number, string]), info?.parallel ?? 3, (v) => void agentAction({ action: "parallel", parallel: v }))),
+    ),
+  ];
+  const appearance = [
+    stGroup(
+      "Theme",
+      "Applies to every project window.",
+      stRow("Theme", null, stSegment<Theme>([["system", "System"], ["light", "Light"], ["dark", "Dark"]], theme, pickTheme)),
+    ),
+  ];
+  const sections: [typeof settingsTab, string, HTMLElement[]][] = [["general", "General", general], ["agents", "Agents", agents], ["appearance", "Appearance", appearance]];
+  const current = sections.find(([k]) => k === settingsTab) ?? sections[0];
+  const prevScroll = document.querySelector(".st-content")?.getAttribute("data-for") === settingsTab ? document.querySelector(".st-content")!.scrollTop : 0;
+  const content = h("div", { class: "st-content", "data-for": settingsTab }, ...current[2]);
+  settingsEnter = false;
+  requestAnimationFrame(() => (content.scrollTop = prevScroll));
   return h(
     "div",
-    { class: "st-scrim", onmousedown: (e: MouseEvent) => e.target === e.currentTarget && closeSettings() },
+    { class: `st-scrim${enter ? " enter" : ""}`, onmousedown: (e: MouseEvent) => e.target === e.currentTarget && closeSettings() },
     h(
       "div",
       { class: "settings", role: "dialog", "aria-label": "Settings" },
-      h("div", { class: "st-bar" }, h("div", { class: "st-tabs" }, tab("general", "General"), tab("appearance", "Appearance")), h("button", { class: "st-esc", onclick: closeSettings, title: "Close" }, "Esc")),
-      settingsTab === "general" ? general : appearance,
+      h(
+        "nav",
+        { class: "st-side" },
+        h("div", { class: "st-proj" }, h("img", { src: "/logo.svg", alt: "" }), h("b", {}, data.project || "Spill")),
+        sections.map(([k, label]) =>
+          h("button", { class: `st-nav${k === settingsTab ? " on" : ""}`, "aria-current": k === settingsTab ? "page" : undefined, onclick: () => openSettings(k) }, svg(`<svg width="16" height="16" viewBox="0 0 16 16"><path d="${ST_ICONS[k]}" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>`), label),
+        ),
+      ),
+      h("div", { class: "st-main" }, h("div", { class: "st-bar" }, h("b", {}, current[1]), h("button", { class: "st-esc", onclick: closeSettings, title: "Close" }, "Esc")), content),
     ),
   );
 }
@@ -3458,6 +3594,7 @@ async function sendMessage(key: string) {
   }
   d.files.forEach((f) => f.url && URL.revokeObjectURL(f.url));
   drafts.delete(key);
+  msgEditors.get(key)?.setMarkdown("");
   if (key) replyTo = null;
   msgError = "";
   await load();
@@ -3469,37 +3606,41 @@ function size(n: number): string {
 }
 const caret = { start: -1, end: -1 };
 // S-30: key "" is the new message box card; a thread id is the reply box inside that thread's card.
+// S-68 req 18: each message box is a RichText.md editor kept by its key across redraws, so a redraw
+// moves it with its text, caret and undo history.
+const msgEditors = new Map<string, RichTextEditor>();
+const msgSendButtons = new Map<string, HTMLButtonElement>();
+function msgEditor(key: string): RichTextEditor {
+  let ed = msgEditors.get(key);
+  if (ed) return ed;
+  const d = draft(key);
+  ed = createEditor({
+    className: "fab-input",
+    label: key ? "Reply" : "Message",
+    value: d.text,
+    onChange: (md) => {
+      draft(key).text = md;
+      const b = msgSendButtons.get(key);
+      if (b) b.disabled = !md.trim() && !draft(key).files.length;
+    },
+    onFiles: (files) => addFiles(key, files),
+  });
+  const el = ed.element;
+  sendOnEnter(ed, () => sendMessage(key));
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && el.getAttribute("aria-expanded") !== "true") closeMessage();
+  });
+  el.addEventListener("focusin", () => {
+    if ((replyTo ?? "") !== key) replyTo = key || null;
+  });
+  msgEditors.set(key, ed);
+  return ed;
+}
 function messageBox(key: string, placeholder?: string): HTMLElement {
   const d = draft(key);
-  const input = h("textarea", { class: "fab-input", rows: "1", placeholder: placeholder ?? (key ? "Reply" : "New message") }) as HTMLTextAreaElement;
-  input.value = d.text;
-  const fit = () => {
-    input.style.height = "auto";
-    input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
-  };
-  input.oninput = () => {
-    d.text = input.value;
-    send.disabled = !d.text.trim() && !d.files.length;
-    fit();
-  };
-  input.onfocus = () => {
-    if ((replyTo ?? "") !== key) (replyTo = key || null), (caret.start = caret.end = -1);
-  };
-  input.onkeydown = (e) => {
-    if (e.key === "Escape") return closeMessage();
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      sendMessage(key);
-    }
-  };
-  input.onpaste = (e) => {
-    const files = e.clipboardData?.files;
-    if (files?.length) {
-      e.preventDefault();
-      addFiles(key, files);
-    }
-  };
-  input.onselect = input.onkeyup = input.onclick = () => ((caret.start = input.selectionStart), (caret.end = input.selectionEnd));
+  const ed = msgEditor(key);
+  const input = ed.element;
+  input.dataset.placeholder = placeholder ?? (key ? "Reply" : "New message");
   const picker = h("input", { type: "file", multiple: "", style: "display:none" }) as HTMLInputElement;
   picker.onchange = () => picker.files && addFiles(key, picker.files);
   const send = h(
@@ -3507,6 +3648,7 @@ function messageBox(key: string, placeholder?: string): HTMLElement {
     { class: "send", title: "Send", disabled: !d.text.trim() && !d.files.length ? "" : undefined, onclick: () => sendMessage(key) },
     svg(`<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 11V3M3.5 6.5L7 3l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`),
   ) as HTMLButtonElement;
+  msgSendButtons.set(key, send);
   const box: HTMLElement = h(
     "div",
     {
@@ -3516,7 +3658,7 @@ function messageBox(key: string, placeholder?: string): HTMLElement {
       ondrop: (e: DragEvent) => {
         e.preventDefault();
         box.classList.remove("drop");
-        if (e.dataTransfer?.files.length) addFiles(key, e.dataTransfer.files);
+        if (!(e.target as HTMLElement).closest(".rt-editor") && e.dataTransfer?.files.length) addFiles(key, e.dataTransfer.files);
       },
     },
     d.files.length
@@ -3546,14 +3688,7 @@ function messageBox(key: string, placeholder?: string): HTMLElement {
     ),
   );
   // Only the box being typed in takes focus on a redraw.
-  if ((replyTo ?? "") === key)
-    setTimeout(() => {
-      fit();
-      input.focus();
-      const end = input.value.length;
-      input.setSelectionRange(caret.start >= 0 ? Math.min(caret.start, end) : end, caret.end >= 0 ? Math.min(caret.end, end) : end);
-    }, 0);
-  else setTimeout(fit, 0);
+  if ((replyTo ?? "") === key) setTimeout(() => input.isConnected && document.activeElement !== input && !input.contains(document.activeElement) && ed.focus(), 0);
   return box;
 }
 
@@ -3583,7 +3718,7 @@ function threadCard(t: Thread, latestUser: string | undefined): HTMLElement {
         h(
           "div",
           { class: `th-cap${open ? " open" : ""}` },
-          h("span", { class: "t" }, m.text || (m.files.length ? `${m.files.length} file${m.files.length === 1 ? "" : "s"}` : "")),
+          m.text ? richView(m.text, "t") : h("span", { class: "t" }, m.files.length ? `${m.files.length} file${m.files.length === 1 ? "" : "s"}` : ""),
           i === 0 ? h("span", { class: "a" }, ago(t.items.at(-1)!.at).replace(" ago", "")) : null,
           i === 0 ? h("button", { class: "th-reply", onclick: () => ((replyTo = t.id), (caret.start = caret.end = -1), render()) }, "Reply") : null,
         ),
@@ -3595,7 +3730,7 @@ function threadCard(t: Thread, latestUser: string | undefined): HTMLElement {
         h(
           "div",
           { class: `th-resp${open ? " open" : ""}${e.at > seenAtOpen ? " new" : ""}` },
-          h("div", { class: "x" }, e.detail ?? ""),
+          h("div", { class: "x" }, richView(e.detail ?? "")),
         ),
       );
     }
@@ -4024,7 +4159,11 @@ let discussPartShown: string | null = null;
 let discussThinking: string | null = null;
 function openDiscussion(id: string, at: string | null = null) {
   if (at) discussScroll.delete(id);
-  if (discussId !== id) discussFiles = [];
+  if (discussId !== id) {
+    discussFiles = [];
+    discussText = "";
+    discussEditor?.setMarkdown("");
+  }
   discussImage = null;
   discussId = id;
   discussAt = at;
@@ -4155,8 +4294,8 @@ function timelineItem(c: Card, it: DItem, last: boolean): HTMLElement | null {
   }
   const m = splitAttached(it.text);
   const files = m.files.length ? h("div", { class: "fab-files dw-files" }, m.files.map(discussAttachment)) : null;
-  if (it.actor === "user") return h("div", { class: "dw-me" }, m.text || it.update ? h("div", { class: "bubble" }, it.update ? h("span", { class: "tag" }, "Update request") : null, m.text) : null, files);
-  const text = h("div", { class: "text" }, m.text);
+  if (it.actor === "user") return h("div", { class: "dw-me" }, m.text || it.update ? h("div", { class: "bubble" }, it.update ? h("span", { class: "tag" }, "Update request") : null, m.text ? richView(m.text) : null) : null, files);
+  const text = h("div", { class: "text" }, richView(m.text));
   const started = discussTyping.get(typedKey(it));
   if (started !== undefined) typeIn(text, m.text, started, typedKey(it));
   return h("div", { class: `dw-them${it.actor === "auto" ? " auto" : ""}${started !== undefined && Date.now() - started < 400 ? " new" : ""}` }, h("span", { class: "av" }), h("div", {}, h("span", { class: "who" }, who, h("span", { class: "when" }, ago(it.at))), text, files));
@@ -4168,7 +4307,7 @@ function typeIn(el: HTMLElement, text: string, started: number, key: string) {
     const f = total ? Math.min(1, (Date.now() - started) / total) : 1;
     const tl = el.closest<HTMLElement>(".dw-tl");
     const atEnd = !!tl && tl.scrollHeight - tl.scrollTop - tl.clientHeight < 40;
-    el.textContent = text.slice(0, Math.ceil(text.length * f));
+    el.replaceChildren(richView(text.slice(0, Math.ceil(text.length * f))));
     if (tl && atEnd) tl.scrollTop = tl.scrollHeight;
     el.classList.toggle("typing", f < 1);
     if (f >= 1) discussTyping.delete(key);
@@ -4204,17 +4343,45 @@ function waitingReply(items: DItem[] | undefined): boolean {
   return !!last && last.type === "comment" && last.actor === "user" && Date.now() - Date.parse(last.at) < THINK_MS;
 }
 
-async function sendDiscussion(c: Card, input: HTMLTextAreaElement) {
-  const text = input.value.trim();
+// S-68 req 18: the composer is one RichText.md editor that lives across redraws (a redraw moves its
+// element into the new window, keeping its text, caret and undo history). Enter sends, Shift+Enter
+// breaks the line, and Enter picks an emoji while its suggestions are open.
+let discussEditor: RichTextEditor | null = null;
+let discussFor: Card | null = null;
+function discussComposer(c: Card): RichTextEditor {
+  discussFor = c;
+  if (discussEditor) return discussEditor;
+  const ed = createEditor({ className: "dw-input", label: "Message", value: discussText, onChange: (md) => (discussText = md), onFiles: (files) => addDiscussFiles(files) });
+  sendOnEnter(ed, () => discussFor && void sendDiscussion(discussFor));
+  return (discussEditor = ed);
+}
+function sendOnEnter(ed: RichTextEditor, send: () => void) {
+  ed.element.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key !== "Enter" || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey || e.isComposing || e.keyCode === 229) return;
+      if (ed.element.getAttribute("aria-expanded") === "true") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      send();
+    },
+    true,
+  );
+}
+
+async function sendDiscussion(c: Card) {
+  const ed = discussEditor;
+  const text = (ed?.getMarkdown() ?? discussText).trim();
   const files = discussFiles;
   if (!text && !files.length) return;
   discussText = "";
-  input.value = "";
+  ed?.setMarkdown("");
   discussFiles = [];
   // S-33: on a done spec what you write asks for an update.
   const e = await post(`/api/cards/${c.id}/${c.status === "done" ? "update" : "comment"}`, { text, files: files.map((f) => ({ name: f.name, data: f.data })) });
   if (e) {
     discussText = text;
+    discussEditor?.setMarkdown(text);
     discussFiles = files;
     discussError = e;
     updateDiscussion(true);
@@ -4242,27 +4409,10 @@ function updateDiscussion(force = false) {
   discussKey = key;
   if (discussAtUntil && Date.now() > discussAtUntil) discussAt = null;
   const prevTl = discussRoot.querySelector(".dw-tl");
-  const hadFocus = document.activeElement?.classList.contains("dw-input");
-  const input = h("textarea", { class: "dw-input", rows: "1", placeholder: c.status === "done" ? `How should ${c.id} be updated?` : `Discuss ${c.id} with ${c.agent ?? "Claude"}` }) as HTMLTextAreaElement;
-  input.value = discussText;
-  const grow = () => {
-    input.style.height = "auto";
-    input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
-  };
-  input.oninput = () => ((discussText = input.value), grow());
-  input.onkeydown = (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      void sendDiscussion(c, input);
-    }
-  };
-  input.onpaste = (e) => {
-    const files = e.clipboardData?.files;
-    if (files?.length) {
-      e.preventDefault();
-      addDiscussFiles(files);
-    }
-  };
+  const ed = discussComposer(c);
+  const input = ed.element;
+  const hadFocus = !!document.activeElement && input.contains(document.activeElement);
+  input.dataset.placeholder = c.status === "done" ? `How should ${c.id} be updated?` : `Discuss ${c.id} with ${c.agent ?? "Claude"}`;
   const picker = h("input", { type: "file", multiple: "", style: "display:none" }) as HTMLInputElement;
   picker.onchange = () => picker.files && addDiscussFiles(picker.files);
   const chips = discussFiles.length
@@ -4331,13 +4481,14 @@ function updateDiscussion(force = false) {
               ondrop: (e: DragEvent) => {
                 e.preventDefault();
                 (e.currentTarget as HTMLElement).classList.remove("drop");
-                if (e.dataTransfer?.files.length) addDiscussFiles(e.dataTransfer.files);
+                // A drop on the editor itself comes in through its onFiles.
+                if (!(e.target as HTMLElement).closest(".rt-editor") && e.dataTransfer?.files.length) addDiscussFiles(e.dataTransfer.files);
               },
             },
             h("button", { class: "attach", title: "Attach files", onclick: () => picker.click() }, svg(`<svg width="16" height="16" viewBox="0 0 16 16"><path d="M10.5 4.5l-5 5a1.5 1.5 0 0 0 2.1 2.1l5.3-5.3a3 3 0 0 0-4.2-4.2L3.4 7.4a4.5 4.5 0 0 0 6.4 6.4l3.7-3.7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>`)),
             picker,
             input,
-            h("button", { class: "send", title: "Send", onclick: () => void sendDiscussion(c, input) }, svg(`<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 11V3M3.5 6.5L7 3l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`)),
+            h("button", { class: "send", title: "Send", onclick: () => void sendDiscussion(c) }, svg(`<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 11V3M3.5 6.5L7 3l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`)),
           ),
           discussError ? h("div", { class: "err" }, discussError) : null,
         ),
@@ -4348,7 +4499,6 @@ function updateDiscussion(force = false) {
   );
   discussRoot.replaceChildren(win);
   requestAnimationFrame(() => {
-    grow();
     const t = discussRoot.querySelector<HTMLElement>(".dw-tl");
     if (!t) return;
     const target = discussAt && items ? discussRoot.querySelector<HTMLElement>(`[data-item="${discussAt}"]`) : null;
@@ -4363,11 +4513,11 @@ function updateDiscussion(force = false) {
       discussScroll.set(c.id, t.scrollTop);
     } else if (!discussAt) t.scrollTop = discussScroll.get(c.id) ?? t.scrollHeight;
     t.dataset.ready = "1";
-    if (hadFocus || (!prevTl && !discussAt)) input.focus();
+    if (hadFocus || (!prevTl && !discussAt)) ed.focus();
   });
 }
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && discussId && !viewer) {
+  if (e.key === "Escape" && discussId && !viewer && discussEditor?.element.getAttribute("aria-expanded") !== "true") {
     if (discussImage) (discussImage = null), updateDiscussion(true);
     else closeDiscussion();
   }

@@ -52,7 +52,9 @@ draft -> discussing -> queued -> active -> done
 - `discussing`: under conversation right now. Comments go on the card.
   A spec's comments are its discussion (S-68): the user writes in the spec's discussion window,
   which reaches your inbox as a comment on that spec. Answer there with `spill_comment` on the
-  same spec, not with `spill_reply`. Questions that block a spec, and its design sign-offs, show
+  same spec, not with `spill_reply`. Write comments and replies in Markdown (headings, lists,
+  checklists, code blocks, links): every message in the app shows formatted, and what the user
+  writes reaches you as Markdown too. Questions that block a spec, and its design sign-offs, show
   on that timeline instead of the canvas. A discussion never moves the spec by itself.
 - `queued`: the user pressed **Build** (`spill build`; `spill approve` is an alias). Build is the
   one go (S-29, D-45): one press approves and queues the spec, and there is no separate approve
@@ -186,7 +188,10 @@ The tools (`spill help TOOL` gives each one's flags):
    `spill_assign` it (only that agent can then set it active). To hand off a smaller piece (fix or
    investigate one requirement, run a check), `spill_task` it under the spec; the result comes back
    to your inbox and shows on the spec. When you are given a task (T-n), do only that and report
-   it with `spill_task_done`. Each agent has at most one active spec.
+   it with `spill_task_done`. Each agent has at most one active spec, and the board builds up to
+   its limit at once across all agents (1 to 3, set in Settings > Agents; `spill_agents` shows it).
+   Which queued specs go to which idle agent is your call as the main agent: hand them out in Build
+   order, up to the limit. A spec past the limit stays queued; assign it when one is done.
 2. **Ask on the board.** When you need input, call `spill_ask` for each question (one question
    per card, short title, context in the first paragraph, options as `- A. text` lines; `multi: true`
    when several can be picked). Then tell the user the IDs in chat.

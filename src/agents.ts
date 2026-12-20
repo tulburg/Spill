@@ -143,3 +143,27 @@ export function agentFor(store: Store, spec?: Pick<Card, "agent">, agents = new 
   }
   return undefined;
 }
+
+// S-39 v2: a command typed in Settings, split like a shell would split simple words and quotes.
+export function splitCommand(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) out.push(m[1] ?? m[2] ?? m[3]);
+  return out;
+}
+
+// S-76 req 5: how many specs may build at once on this board, 1 to 3 (default 3), in .spill/config.json.
+export function parallelLimit(store: Store): number {
+  try {
+    const v = Number(JSON.parse(readFileSync(join(store.dir, "config.json"), "utf8")).parallel);
+    return v >= 1 && v <= 3 ? Math.floor(v) : 3;
+  } catch {
+    return 3;
+  }
+}
+export function setParallelLimit(store: Store, n: number): void {
+  if (!Number.isInteger(n) || n < 1 || n > 3) throw new Error("Specs building at once is 1, 2 or 3");
+  const file = join(store.dir, "config.json");
+  const raw = JSON.parse(readFileSync(file, "utf8"));
+  raw.parallel = n;
+  writeFileSync(file, `${JSON.stringify(raw, null, 2)}\n`);
+}

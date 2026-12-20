@@ -1,4 +1,4 @@
-import { Agents, agentFor } from "./agents";
+import { Agents, agentFor, parallelLimit } from "./agents";
 import { type Task, currentAgent } from "./store";
 import { Designs } from "./designs";
 import { type DiffLine, lineDiff } from "./diff";
@@ -203,6 +203,11 @@ export class Board {
       const active = this.store.all().filter((c) => c.kind === "spec" && c.status === "active" && c.id !== card.id && (c.agent ?? undefined) === (me ?? card.agent ?? undefined));
       if (active.length >= cfg.maxActiveSpecs)
         throw new Error(`Already ${active.length} active (${active.map((c) => c.id).join(", ")}); maxActiveSpecs is ${cfg.maxActiveSpecs}`);
+      // S-76 v2 req 5: up to the board's limit (1 to 3, set in Settings) build at once across all agents.
+      const building = this.store.all().filter((c) => c.kind === "spec" && c.status === "active" && c.id !== card.id);
+      const limit = parallelLimit(this.store);
+      if (building.length >= limit)
+        throw new Error(`${building.length} specs are already being built (${building.map((c) => `${c.id}${c.agent ? ` by ${c.agent}` : ""}`).join(", ")}); this board builds up to ${limit} at once. Start ${card.id} when one is done`);
     }
     // S-33: an open update request on a done spec lets Claude build it again without a new approval.
     if (args.status === "active" && this.actor === "claude" && card.status !== "queued" && !(card.status === "done" && (this.pendingUpdate(card) || this.fixRequested(card))))
@@ -678,6 +683,11 @@ export class Board {
     if (["done", "replaced", "rejected"].includes(card.status)) throw new Error(`${card.id} is ${card.status}; assign a spec that is still to be built`);
     if (card.status === "active") throw new Error(`${card.id} is being built${card.agent ? ` by ${card.agent}` : ""}; move it off active before giving it to another agent`);
     if (!agents.includes(args.agent)) throw new Error(`No agent named ${args.agent} is connected (connected: ${agents.join(", ") || "none"})`);
+    // S-76 v2 req 5: specs being built plus those handed out but not started stay within the board's limit.
+    const taken = this.store.all().filter((c) => c.kind === "spec" && c.id !== card.id && (c.status === "active" || (c.status === "queued" && c.agent)));
+    const limit = parallelLimit(this.store);
+    if (taken.length >= limit)
+      throw new Error(`This board builds up to ${limit} specs at once, and ${taken.map((c) => `${c.id} (${c.agent ?? "unassigned"}, ${c.status})`).join(", ")} already take them. ${card.id} stays queued; assign it when one is done`);
     const by = currentAgent() ?? this.actor;
     card.agent = args.agent;
     this.addComment(card, `Assigned to ${args.agent} by ${by}`);

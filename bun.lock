@@ -1,0 +1,15 @@
+{
+  "lockfileVersion": 1,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "spill",
+      "dependencies": {
+        "richtext.md": "github:tulburg/RichText.md",
+      },
+    },
+  },
+  "packages": {
+    "richtext.md": ["richtext.md@github:tulburg/RichText.md#3ddc849", {}, "tulburg-RichText.md-3ddc849", "sha512-nwCWRZMZSMnQI8khUAhxRc8unHRBRbSXL6lugV1DU7+wC4nF4XB55rK+O+tEhTLtOHYAFgSNxTkJSao0unDpog=="],
+  }
+}

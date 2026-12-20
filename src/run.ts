@@ -8,7 +8,7 @@
 import type { Subprocess } from "bun";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type Agent, Agents, agentFor, streamMessage } from "./agents";
+import { type Agent, Agents, agentFor, parallelLimit, streamMessage } from "./agents";
 import { writeLog } from "./log";
 import type { Card, SpillEvent, Store } from "./store";
 import { pidAlive } from "./wake";
@@ -63,7 +63,20 @@ export function agentsLine(store: Store, agents = new Agents(), me = process.env
     const what = s ? `${s.state}${s.spec ? ` on ${s.spec}` : ""}${s.task ? ` on ${s.task}` : ""}` : "idle";
     return `- ${a.name}${a.name === me ? " (you)" : ""}: ${a.state === "not available" ? "not available" : what}`;
   });
-  return `Connected agents:\n${lines.join("\n")}\nGive one a spec with spill_assign, or a smaller task with spill_task.`;
+  // S-76 v2 req 5: the main agent decides who builds what, up to the board's limit at once.
+  const building = store.all().filter((c) => c.kind === "spec" && c.status === "active");
+  // An overview (a spec other specs depend on) finishes with its children, so it is not handed out.
+  const cards = store.all();
+  const overview = (id: string) => cards.some((c) => c.kind === "spec" && c.links.some((l) => l.type === "depends_on" && l.target === id));
+  // Build order: when each spec was last queued, as the panel's Up next shows it.
+  const queuedAt = new Map<string, string>();
+  for (const e of store.events()) if (e.action === "status" && / -> queued/.test(e.detail ?? "")) queuedAt.set(e.card, e.at);
+  const queued = cards
+    .filter((c) => c.kind === "spec" && c.status === "queued" && !c.agent && !overview(c.id))
+    .sort((a, b) => (queuedAt.get(a.id) ?? "").localeCompare(queuedAt.get(b.id) ?? ""));
+  const limit = parallelLimit(store);
+  const room = `Building ${building.length} of up to ${limit} at once${building.length ? ` (${building.map((c) => `${c.id}${c.agent ? ` by ${c.agent}` : ""}`).join(", ")})` : ""}.${queued.length && building.length < limit ? ` Queued and unassigned, in Build order: ${queued.map((c) => c.id).join(", ")}; you may give up to ${limit - building.length} of them to idle agents.` : ""}`;
+  return `Connected agents:\n${lines.join("\n")}\n${room}\nGive one a spec with spill_assign, or a smaller task with spill_task.`;
 }
 
 // The work, in words: what happened (ids, actions and titles; never the text of an answer), and
