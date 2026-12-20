@@ -3981,6 +3981,8 @@ async function fetchDiscussion(id: string) {
   if (r?.ok) discussItems.set(id, await r.json());
   updateDiscussion();
 }
+let discussShown: string | null = null;
+let discussPartShown: string | null = null;
 function openDiscussion(id: string, at: string | null = null) {
   if (at) discussScroll.delete(id);
   discussId = id;
@@ -3996,6 +3998,7 @@ function closeDiscussion() {
   if (discussId && tl) discussScroll.set(discussId, tl.scrollTop);
   discussId = null;
   discussKey = "";
+  discussShown = null;
   discussRoot.replaceChildren();
 }
 // What a spec waits on from the user, for its badges and where a click on it opens the window.
@@ -4165,10 +4168,17 @@ function updateDiscussion(force = false) {
   const rows = (items ?? []).map((it, i) => timelineItem(c, it, i === lastChange)).filter((x): x is HTMLElement => !!x);
   if (prevTl && !discussAt) discussScroll.set(c.id, prevTl.scrollTop);
   const tl = h("div", { class: "dw-tl" }, h("div", { class: "dw-col" }, items ? (rows.length ? rows : h("div", { class: "dw-empty" }, `Nothing discussed yet. Write to ${c.agent ?? "Claude"} below.`)) : h("div", { class: "dw-empty" }, "Loading")));
-  const actions = specActions(c, () => discussText);
+  // S-68 v2: Build and Reject stay on the card and sheet, not in this header. The open animations
+  // play once: a redraw (a click, a draft, a board change) marks the window and a shown part still.
+  const still = discussShown === c.id;
+  const partStill = still && discussPartShown === discussPart;
+  discussShown = c.id;
+  discussPartShown = discussPart;
+  const panel = partPanel(c);
+  if (panel && partStill) panel.classList.add("still");
   const win = h(
     "div",
-    { class: "dw-scrim", onmousedown: (e: Event) => e.target === e.currentTarget && closeDiscussion() },
+    { class: `dw-scrim${still ? " still" : ""}`, onmousedown: (e: Event) => e.target === e.currentTarget && closeDiscussion() },
     h(
       "div",
       { class: "dw", role: "dialog", "aria-label": `Discuss ${c.id}` },
@@ -4181,11 +4191,9 @@ function updateDiscussion(force = false) {
         statusPill(c),
         h("span", { class: "sp" }),
         h("div", { class: "dw-parts" }, PARTS.map(([label, title]) => h("button", { class: discussPart === label ? "on" : "", onclick: () => ((discussPart = discussPart === label ? null : label), (discussCompare = false), updateDiscussion(true)) }, label, partChanged(c, title) ? h("i", { title: "Changed in the latest version" }) : null))),
-        actions ? h("span", { class: "dw-sep" }) : null,
-        actions ? h("div", { class: "dw-acts" }, actions) : null,
         h("button", { class: "kb", title: "Close (Esc)", onclick: closeDiscussion }, "x"),
       ),
-      h("div", { class: "dw-main" }, tl, h("div", { class: "dw-compose" }, h("div", { class: "box" }, input, h("button", { class: "send", title: "Send", onclick: () => void sendDiscussion(c, input) }, svg(`<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 11V3M3.5 6.5L7 3l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`))), discussError ? h("div", { class: "err" }, discussError) : null), partPanel(c)),
+      h("div", { class: "dw-main" }, tl, h("div", { class: "dw-compose" }, h("div", { class: "box" }, input, h("button", { class: "send", title: "Send", onclick: () => void sendDiscussion(c, input) }, svg(`<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 11V3M3.5 6.5L7 3l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`))), discussError ? h("div", { class: "err" }, discussError) : null), panel),
     ),
   );
   discussRoot.replaceChildren(win);

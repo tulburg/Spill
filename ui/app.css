@@ -1278,13 +1278,6 @@ button.fix:disabled { border-color: var(--border); color: var(--faint); cursor: 
 .dw-parts button:hover { color: var(--text); }
 .dw-parts button.on { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(var(--shadow-rgb), 0.08); }
 .dw-parts button i { width: 6px; height: 6px; border-radius: 3px; background: var(--indigo); }
-.dw-sep { flex: none; width: 1px; height: 20px; background: var(--border); }
-.dw-acts { flex: none; position: relative; }
-.dw-acts .actions { display: flex; gap: 8px; }
-.dw-acts .gate { display: none; }
-.dw-acts .err:empty { display: none; }
-.dw-acts .err { position: absolute; right: 0; top: 36px; width: 280px; font-size: 12px; color: var(--red-text); }
-.dw-acts .reason.reject { position: absolute; right: 0; top: 40px; z-index: 3; width: 340px; padding: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 10px 32px rgba(var(--shadow-rgb), 0.14); }
 .dw-main { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; background: var(--canvas); }
 .dw-tl { flex: 1; min-height: 0; width: 100%; overflow-y: auto; display: flex; justify-content: center; }
 .dw-col { width: 760px; max-width: calc(100% - 48px); display: flex; flex-direction: column; gap: 20px; padding: 24px 0 16px; }
@@ -1358,3 +1351,5 @@ button.fix:disabled { border-color: var(--border); color: var(--faint); cursor: 
 .update-bar .sp { flex: 1; }
 .update-bar a { color: var(--text-2); font-size: 12px; }
 .update-bar b, .update-bar .sub, .update-bar a, .update-bar .btn { white-space: nowrap; }
+/* S-68 v2: redraws of an open window don't replay its open animations */
+.dw-scrim.still, .dw-scrim.still .dw, .dw-part.still { animation: none; }
