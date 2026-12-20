@@ -1317,6 +1317,28 @@ button.fix:disabled { border-color: var(--border); color: var(--faint); cursor: 
 .dw-input { flex: 1; resize: none; border: 0; outline: none; background: none; font: inherit; font-size: 14px; line-height: 20px; color: var(--text); padding: 4px 0; }
 .dw-compose .send { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 14px; background: var(--text); color: var(--on-ink); display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .dw-compose .err { padding-top: 6px; font-size: 12px; color: var(--red-text); }
+/* S-68 req 15: attachments in the composer and on the timeline. */
+.dw-compose .box { padding-left: 8px; }
+.dw-compose .box.drop { border-color: var(--indigo); box-shadow: 0 0 0 3px rgba(var(--indigo-rgb), 0.15), 0 6px 20px rgba(var(--shadow-rgb), 0.08); }
+.dw-compose .attach { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 14px; background: none; color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.dw-compose .attach:hover { background: var(--inset); color: var(--text); }
+.dw-chips { padding: 0 0 8px 4px; }
+.dw-me { flex-direction: column; align-items: flex-end; gap: 6px; }
+.dw-files { justify-content: inherit; }
+.dw-me .dw-files { justify-content: flex-end; }
+.dw-files .thumb { height: auto; }
+.dw-files .thumb img { height: 120px; max-width: 240px; }
+.dw-files .thumb.open { cursor: zoom-in; }
+.dw-image { position: absolute; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center; padding: 32px; background: rgba(var(--shadow-rgb), 0.55); border-radius: inherit; cursor: zoom-out; }
+.dw-image img { max-width: 100%; max-height: 100%; border-radius: 8px; box-shadow: 0 16px 48px rgba(var(--shadow-rgb), 0.3); }
+/* S-68 req 14: the agent is thinking, then its reply types in. Only the new row animates. */
+.dw-them.new { animation: fadeup 250ms cubic-bezier(0.23, 1, 0.32, 1); }
+.dw-thinking .dots { display: flex; flex-direction: row; gap: 4px; align-items: center; height: 24px; }
+.dw-thinking .dots i { width: 6px; height: 6px; border-radius: 3px; background: var(--muted); animation: dot 1.2s infinite; }
+.dw-thinking .dots i:nth-child(2) { animation-name: dot2; }
+.dw-thinking .dots i:nth-child(3) { animation-name: dot3; }
+.dw-them .text.typing::after { content: ""; display: inline-block; width: 2px; height: 14px; margin-left: 2px; vertical-align: -2px; background: var(--text-2); animation: pulse 0.9s infinite; }
+@media (prefers-reduced-motion: reduce) { .dw-them.new { animation: none; } }
 .dw-part { position: absolute; right: 0; top: 0; bottom: 0; z-index: 2; width: 440px; max-width: 100%; display: flex; flex-direction: column; background: var(--card); border-left: 1px solid var(--border); box-shadow: -16px 0 40px rgba(var(--shadow-rgb), 0.10); animation: dw-slide 250ms cubic-bezier(0.23, 1, 0.32, 1); }
 @keyframes dw-slide { from { transform: translateX(32px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { @keyframes dw-slide { from { opacity: 0; } } }

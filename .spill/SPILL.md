@@ -84,12 +84,15 @@ draft -> discussing -> queued -> active -> done
   with `spill_files`, and set the old spec `replaced`: it stays dimmed, linked to its replacement,
   with its questions and decisions. On B, keep it and link the new spec `follows` it.
 - `rejected`: the user said no. **Only the user sets this.** Keep the card; do not delete it to undo the rejection.
-- Deleting a card: a card that should not exist (a duplicate, or a change drafted as a new spec that
-  belongs on an existing one) is deleted only through `spill_propose_delete`, which asks "Delete
-  S-n?". **Nothing is deleted until the user picks A**; then the card, every link to it, and its open
-  questions that block nothing else are removed, and the question stays as the record. Only specs in
-  draft, discussing, approved or rejected, and open or dropped questions; a done spec goes through
-  `spill_propose_replace`. On B, keep it and do not propose it again unless something changes.
+- Deleting a card: **drafts are yours to rearrange, delete and organize freely.** A spec in draft or
+  discussing (whatever its version, and even with decisions) or an open or dropped question is
+  deleted right away with `spill_delete`, no question. A card with the user's approval or code behind
+  it is not: an approved or rejected spec that should not exist (a duplicate, or a change drafted as
+  a new spec that belongs on an existing one) goes through `spill_propose_delete`, which asks "Delete
+  S-n?", and **nothing is deleted until the user picks A**. Queued and active specs are refused, and
+  a done spec goes through `spill_propose_replace`. A delete removes the card, every link to it, its
+  open questions that block nothing else, and a spec's designs and versions; decisions and the
+  delete question stay as the record. On B, keep it and do not propose it again unless something changes.
 - `active`: Claude is implementing it right now. Only a `queued` spec can be made active.
 - `done`: shipped and verified.
 - `replaced`: a done spec the user agreed to replace; its code is removed. Set it only after the
@@ -151,7 +154,8 @@ The tools (`spill help TOOL` gives each one's flags):
 | `spill_link`         | Link two cards (`blocks`, `answers`, `depends_on`, `follows`). `depends_on` makes the spec a child of the target; `follows` marks a branch from a done spec. |
 | `spill_files`        | Record the files you touched building a spec (`new`, `changed`, `removed`); shown as its Files list. |
 | `spill_propose_replace` | Ask to delete and replace a done spec; names the files to remove. Nothing is removed until the user picks A. |
-| `spill_propose_delete` | Ask to delete a card that should not exist (not a done spec). Nothing is deleted until the user picks A. |
+| `spill_delete` | Delete a draft (draft or discussing spec, open or dropped question) right away, no question. |
+| `spill_propose_delete` | Ask to delete an approved or rejected spec that should not exist. Nothing is deleted until the user picks A. |
 | `spill_record`       | Record a `D-n` decision and close the question it answers.             |
 | `spill_rejections`   | The rejection queue: rejected specs still waiting on you, with reasons; `resolve` one to leave it rejected. |
 | `spill_focus`        | Set the spotlight: cards being discussed now and cards up next.        |

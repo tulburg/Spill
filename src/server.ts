@@ -200,6 +200,13 @@ export function boardHandler(store: Store, onChange: () => void = () => {}, runn
   for (const ev of ["uncaughtException", "unhandledRejection"] as const)
     process.on(ev, (e: unknown) => writeLog(store, { source: "server", level: "error", what: ev, message: (e as Error)?.stack ?? String(e) }));
 
+  // S-68 req 15: files sent with a discussion message are saved like message attachments (S-8)
+  // and listed after the text, so the agent reads their paths with the message.
+  const withFiles = (b: any): string => {
+    const files: { name: string; data: string }[] = Array.isArray(b.files) ? b.files : [];
+    const paths = files.map((f) => store.saveAttachment(String(f.name ?? "file"), Buffer.from(String(f.data ?? ""), "base64")));
+    return `${String(b.text ?? "").trim()}${paths.length ? ` [attached: ${paths.join(", ")}]` : ""}`.trim();
+  };
   const routes = logged({
       "/": () => asset("index.html", INDEX_HTML, "text/html;charset=utf-8"),
       "/app.css": () => asset("app.css", APP_CSS, "text/css;charset=utf-8"),
@@ -369,7 +376,7 @@ export function boardHandler(store: Store, onChange: () => void = () => {}, runn
       },
       // S-33: ask for an update to a done spec.
       "/api/cards/:id/update": {
-        POST: (req) => act(req, (b) => user().requestUpdate({ id: req.params.id, text: b.text })),
+        POST: (req) => act(req, (b) => user().requestUpdate({ id: req.params.id, text: withFiles(b) })),
       },
       "/api/cards/:id/discussion": (req) => {
         const id = req.params.id;
@@ -377,7 +384,7 @@ export function boardHandler(store: Store, onChange: () => void = () => {}, runn
         return json(discussion(store, id));
       },
       "/api/cards/:id/comment": {
-        POST: (req) => act(req, (b) => user().comment({ id: req.params.id, text: b.text })),
+        POST: (req) => act(req, (b) => user().comment({ id: req.params.id, text: withFiles(b) })),
       },
       // S-54 req 4-5: the board page's errors, failed fetches, shown errors and disabled clicks.
       "/api/log": {

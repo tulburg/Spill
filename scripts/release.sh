@@ -22,3 +22,19 @@ git tag "v$V"
 git push origin HEAD "v$V"
 gh release create "v$V" "dist/Spill-$V.zip" --title "Spill $V" --notes-file "$NOTES"
 echo "Released v$V"
+
+# Replace the local install with the release just published, from its zip (the build users download).
+# The install is wherever Spill.app already is (~/Applications first), else ~/Applications.
+DEST="$HOME/Applications/Spill.app"
+[ -d "$DEST" ] || [ ! -d /Applications/Spill.app ] || DEST=/Applications/Spill.app
+osascript -e 'if application id "co.rhjacobs.spill" is running then tell application id "co.rhjacobs.spill" to quit' 2>/dev/null || true
+for _ in $(seq 30); do pgrep -f "$DEST/Contents/MacOS" >/dev/null || break; sleep 1; done
+TMP="$(mktemp -d)"
+ditto -x -k "dist/Spill-$V.zip" "$TMP"
+xattr -dr com.apple.quarantine "$TMP/Spill.app" 2>/dev/null || true
+mkdir -p "$(dirname "$DEST")"
+[ -d "$DEST" ] && mv "$DEST" "$HOME/.Trash/Spill $(date +%s).app"
+mv "$TMP/Spill.app" "$DEST"
+rmdir "$TMP"
+open "$DEST"
+echo "Installed v$V at $DEST"

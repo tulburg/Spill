@@ -2,6 +2,7 @@
 // listed in that folder's index.json. Every element carries a data-node id so part of an
 // artboard can be read or changed without rewriting the rest. Tool names and shapes follow
 // OpenDraw's MCP tools (shared/mcp, MIT).
+import { writeLog } from "./log";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Store } from "./store";
@@ -224,6 +225,7 @@ export interface Feedback {
 }
 
 const SPEC = /^S-\d+$/;
+const orphansLogged = new Set<string>();
 
 export class Designs {
   constructor(
@@ -330,6 +332,18 @@ export class Designs {
     this.saveFeedback(spec, fb);
   }
 
+  // S-53 req 9: a design folder whose spec is gone is skipped, never an error for the whole board,
+  // and written once to the diagnostic log.
+  private owned(spec: string): boolean {
+    if (this.store.has(spec)) return true;
+    const key = `${this.store.dir}/${spec}`;
+    if (!orphansLogged.has(key)) {
+      orphansLogged.add(key);
+      writeLog(this.store, { source: "server", level: "warn", what: "orphaned designs", card: spec, message: `.spill/designs/${spec}/ has no card ${spec}; skipped` });
+    }
+    return false;
+  }
+
   list(spec?: string): { spec: string; artboards: Artboard[] }[] {
     if (spec) {
       this.checkSpec(spec);
@@ -337,7 +351,7 @@ export class Designs {
     }
     if (!existsSync(this.root())) return [];
     return readdirSync(this.root())
-      .filter((d) => SPEC.test(d))
+      .filter((d) => SPEC.test(d) && this.owned(d))
       .sort((a, b) => Number(a.slice(2)) - Number(b.slice(2)))
       .map((d) => ({ spec: d, artboards: this.reviewed(d) }))
       .filter((x) => x.artboards.length);

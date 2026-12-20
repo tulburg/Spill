@@ -1230,6 +1230,7 @@ function specCard(c: Card): HTMLElement {
 
 // S-20: an answer in progress lives here so live redraws keep it.
 const answerDrafts = new Map<string, { pick?: string; picks?: string[]; text: string; focused?: boolean; error?: string }>();
+const answerSending = new Set<string>();
 
 function answerForm(c: Card, opts: { letter: string; text: string }[]): HTMLElement {
   const d = answerDrafts.get(c.id) ?? { text: "" };
@@ -1238,11 +1239,21 @@ function answerForm(c: Card, opts: { letter: string; text: string }[]): HTMLElem
     render();
   };
   const multi = c.select === "multi";
+  // S-53 v2 req 11: an answer is sent once. A second click while it is on its way does nothing, and a
+  // question already answered (by that first click, or elsewhere) just shows as answered.
+  const sending = answerSending.has(c.id);
   const send = async (text: string, picks?: string[]) => {
-    if (!text.trim() && !picks?.length) return;
+    if (answerSending.has(c.id) || (!text.trim() && !picks?.length)) return;
+    answerSending.add(c.id);
+    render();
     const e = await post(`/api/cards/${c.id}/answer`, picks?.length ? { picks, text } : { text });
-    if (e) set({ error: e });
-    else answerDrafts.delete(c.id);
+    answerSending.delete(c.id);
+    if (e && !/is not an open question/.test(e)) set({ error: e });
+    else {
+      answerDrafts.delete(c.id);
+      if (e) await load();
+      else render();
+    }
   };
   // S-24: multi select toggles any number of options and keeps Other alongside them.
   const picks = d.picks ?? [];
@@ -1298,18 +1309,18 @@ function answerForm(c: Card, opts: { letter: string; text: string }[]): HTMLElem
     ? h(
         "div",
         { class: "actions" },
-        h("button", { class: "btn primary", disabled: !picks.length && !d.text.trim(), onclick: () => send(d.text, picks) }, picks.length ? `Answer ${picks.join(", ")}` : "Answer"),
+        h("button", { class: "btn primary", disabled: sending || (!picks.length && !d.text.trim()), onclick: () => send(d.text, picks) }, picks.length ? `Answer ${picks.join(", ")}` : "Answer"),
         ...(picks.length || d.text.trim() ? [h("button", { class: "btn", onclick: () => (answerDrafts.delete(c.id), render()) }, "Cancel")] : []),
       )
     : picked
     ? h(
         "div",
         { class: "actions" },
-        h("button", { class: "btn primary", onclick: () => send("", [picked.letter]) }, `Answer ${picked.letter}`),
+        h("button", { class: "btn primary", disabled: sending, onclick: () => send("", [picked.letter]) }, `Answer ${picked.letter}`),
         h("button", { class: "btn", onclick: () => (answerDrafts.delete(c.id), render()) }, "Cancel"),
       )
     : d.text.trim()
-      ? h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: () => send(d.text) }, "Answer"))
+      ? h("div", { class: "actions" }, h("button", { class: "btn primary", disabled: sending, onclick: () => send(d.text) }, "Answer"))
       : null;
   return h(
     "div",
@@ -2613,6 +2624,15 @@ function defaultTab(id: string): typeof sheetTab {
 
 let sheetScrollTo: string | null = null;
 function openSheet(id: string, pan = false, scrollTo: string | null = null) {
+  // S-68 req 16: a spec in discussion opens in its discussion window, where its latest is.
+  const c = byId.get(id);
+  if (c?.kind === "spec" && c.status === "discussing") {
+    markSeen(id);
+    if (openId) closeSheet();
+    openDiscussion(id, scrollTo === "designs" && designsOf(id).length ? "designs" : null);
+    if (pan) requestAnimationFrame(() => panTo(id));
+    return;
+  }
   sheetScrollTo = scrollTo;
   markSeen(id);
   if (scrollTo) sheetTab = "overview";
@@ -3908,6 +3928,8 @@ async function load() {
   if (first && openId) sheetTab = defaultTab(openId);
   if (mouseDown) renderPending = true;
   else render();
+  // S-68 req 14: a reply lands on the open discussion as soon as the board changes.
+  if (discussId) void fetchDiscussion(discussId);
 }
 
 
@@ -3974,17 +3996,36 @@ let discussText = "";
 let discussError = "";
 const discussItems = new Map<string, DItem[]>();
 const discussScroll = new Map<string, number>();
+// S-68 req 15: files waiting in the composer, and the attached image shown full size.
+let discussFiles: Draft["files"] = [];
+let discussImage: string | null = null;
+// S-68 req 14: replies that arrived while the window was open type in; the value is when they
+// started, so a redraw carries on where the typing was.
+const discussTyping = new Map<string, number>();
+const typedKey = (it: DItem) => `${it.at}|${it.type === "comment" ? it.text : ""}`;
 const PARTS: [string, string][] = [["Purpose", "Purpose"], ["Requirements", "Requirements"], ["Acceptance", "Acceptance checks"], ["Checks", ""], ["Out of scope", "Out of scope"]];
 
 async function fetchDiscussion(id: string) {
   const r = await fetch(`/api/cards/${id}/discussion`).catch(() => null);
-  if (r?.ok) discussItems.set(id, await r.json());
+  if (r?.ok) {
+    const before = discussItems.get(id);
+    const items: DItem[] = await r.json();
+    // Only a reply new since the window last read the timeline types in; opening it types nothing.
+    if (before && discussShown === id) {
+      const seen = new Set(before.map(typedKey));
+      for (const it of items) if (it.type === "comment" && it.actor !== "user" && it.actor !== "auto" && !seen.has(typedKey(it))) discussTyping.set(typedKey(it), Date.now());
+    }
+    discussItems.set(id, items);
+  }
   updateDiscussion();
 }
 let discussShown: string | null = null;
 let discussPartShown: string | null = null;
+let discussThinking: string | null = null;
 function openDiscussion(id: string, at: string | null = null) {
   if (at) discussScroll.delete(id);
+  if (discussId !== id) discussFiles = [];
+  discussImage = null;
   discussId = id;
   discussAt = at;
   discussAtUntil = 0;
@@ -4112,22 +4153,73 @@ function timelineItem(c: Card, it: DItem, last: boolean): HTMLElement | null {
       last && part ? h("button", { class: "link", onclick: () => ((discussPart = part[0]), (discussCompare = true), updateDiscussion(true)) }, "Show") : null,
     );
   }
-  if (it.actor === "user") return h("div", { class: "dw-me" }, h("div", { class: "bubble" }, it.update ? h("span", { class: "tag" }, "Update request") : null, it.text));
-  return h("div", { class: `dw-them${it.actor === "auto" ? " auto" : ""}` }, h("span", { class: "av" }), h("div", {}, h("span", { class: "who" }, who, h("span", { class: "when" }, ago(it.at))), h("div", { class: "text" }, it.text)));
+  const m = splitAttached(it.text);
+  const files = m.files.length ? h("div", { class: "fab-files dw-files" }, m.files.map(discussAttachment)) : null;
+  if (it.actor === "user") return h("div", { class: "dw-me" }, m.text || it.update ? h("div", { class: "bubble" }, it.update ? h("span", { class: "tag" }, "Update request") : null, m.text) : null, files);
+  const text = h("div", { class: "text" }, m.text);
+  const started = discussTyping.get(typedKey(it));
+  if (started !== undefined) typeIn(text, m.text, started, typedKey(it));
+  return h("div", { class: `dw-them${it.actor === "auto" ? " auto" : ""}${started !== undefined && Date.now() - started < 400 ? " new" : ""}` }, h("span", { class: "av" }), h("div", {}, h("span", { class: "who" }, who, h("span", { class: "when" }, ago(it.at))), text, files));
+}
+// S-68 req 14: a reply types in over at most 2.5 s, carrying on across redraws from when it started.
+function typeIn(el: HTMLElement, text: string, started: number, key: string) {
+  const total = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : Math.min(2500, Math.max(400, text.length * 12));
+  const step = () => {
+    const f = total ? Math.min(1, (Date.now() - started) / total) : 1;
+    const tl = el.closest<HTMLElement>(".dw-tl");
+    const atEnd = !!tl && tl.scrollHeight - tl.scrollTop - tl.clientHeight < 40;
+    el.textContent = text.slice(0, Math.ceil(text.length * f));
+    if (tl && atEnd) tl.scrollTop = tl.scrollHeight;
+    el.classList.toggle("typing", f < 1);
+    if (f >= 1) discussTyping.delete(key);
+    else if (el.isConnected || Date.now() - started < 50) requestAnimationFrame(step);
+  };
+  step();
+}
+// S-68 req 15: an attachment on the timeline; an image opens full size in the window.
+function discussAttachment(path: string): HTMLElement {
+  const el = attachmentEl(path);
+  const img = el.querySelector("img");
+  if (img) {
+    el.classList.add("open");
+    el.onclick = () => ((discussImage = img.src), updateDiscussion(true));
+  }
+  return el;
+}
+function addDiscussFiles(list: FileList | File[]) {
+  for (const f of Array.from(list)) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = String(reader.result).split(",")[1] ?? "";
+      discussFiles.push({ name: f.name || "pasted.png", type: f.type, size: f.size, data, url: f.type.startsWith("image/") ? URL.createObjectURL(f) : undefined });
+      updateDiscussion(true);
+    };
+    reader.readAsDataURL(f);
+  }
+}
+// S-68 req 14: you wrote last, a short while ago, so the agent is working on its reply.
+const THINK_MS = 15 * 60000;
+function waitingReply(items: DItem[] | undefined): boolean {
+  const last = items?.at(-1);
+  return !!last && last.type === "comment" && last.actor === "user" && Date.now() - Date.parse(last.at) < THINK_MS;
 }
 
 async function sendDiscussion(c: Card, input: HTMLTextAreaElement) {
   const text = input.value.trim();
-  if (!text) return;
+  const files = discussFiles;
+  if (!text && !files.length) return;
   discussText = "";
   input.value = "";
+  discussFiles = [];
   // S-33: on a done spec what you write asks for an update.
-  const e = await post(`/api/cards/${c.id}/${c.status === "done" ? "update" : "comment"}`, { text });
+  const e = await post(`/api/cards/${c.id}/${c.status === "done" ? "update" : "comment"}`, { text, files: files.map((f) => ({ name: f.name, data: f.data })) });
   if (e) {
     discussText = text;
+    discussFiles = files;
     discussError = e;
     updateDiscussion(true);
   } else {
+    files.forEach((f) => f.url && URL.revokeObjectURL(f.url));
     discussError = "";
     // Your message is the newest item: the timeline follows it to the bottom.
     discussScroll.set(c.id, 1e9);
@@ -4145,7 +4237,7 @@ function updateDiscussion(force = false) {
   if (!c) return closeDiscussion();
   const items = discussItems.get(c.id);
   const qs = data.cards.filter((q) => q.kind === "question" && timelineSpec(q) === c.id);
-  const key = JSON.stringify([c, items, qs, versionsOf(c).length, designsOf(c.id).map((a) => [a.id, a.v, designHtml.has(`${c.id}/${a.id}@${a.v}`)]), data.checks?.[c.id], discussPart, discussCompare, discussError, [...answerDrafts]]);
+  const key = JSON.stringify([c, items, qs, versionsOf(c).length, designsOf(c.id).map((a) => [a.id, a.v, designHtml.has(`${c.id}/${a.id}@${a.v}`)]), data.checks?.[c.id], discussPart, discussCompare, discussError, [...answerDrafts], discussFiles.length, discussImage, waitingReply(items)]);
   if (key === discussKey && !force) return;
   discussKey = key;
   if (discussAtUntil && Date.now() > discussAtUntil) discussAt = null;
@@ -4164,9 +4256,38 @@ function updateDiscussion(force = false) {
       void sendDiscussion(c, input);
     }
   };
+  input.onpaste = (e) => {
+    const files = e.clipboardData?.files;
+    if (files?.length) {
+      e.preventDefault();
+      addDiscussFiles(files);
+    }
+  };
+  const picker = h("input", { type: "file", multiple: "", style: "display:none" }) as HTMLInputElement;
+  picker.onchange = () => picker.files && addDiscussFiles(picker.files);
+  const chips = discussFiles.length
+    ? h(
+        "div",
+        { class: "fab-files dw-chips" },
+        discussFiles.map((f, i) =>
+          h(
+            "div",
+            { class: f.url ? "thumb" : "chip", title: `${f.name}, ${size(f.size)}` },
+            f.url ? h("img", { src: f.url, alt: f.name }) : h("span", {}, f.name),
+            h("button", { class: "x", title: "Remove", onclick: () => (discussFiles.splice(i, 1), updateDiscussion(true)) }, "x"),
+          ),
+        ),
+      )
+    : null;
   const lastChange = (items ?? []).findLastIndex((i) => i.type === "change");
   const rows = (items ?? []).map((it, i) => timelineItem(c, it, i === lastChange)).filter((x): x is HTMLElement => !!x);
-  if (prevTl && !discussAt) discussScroll.set(c.id, prevTl.scrollTop);
+  // S-68 req 14: where the reply will appear; it fades in once, the dots keep going.
+  const thinking = waitingReply(items);
+  if (thinking) rows.push(h("div", { class: `dw-them dw-thinking${discussThinking === c.id ? "" : " new"}`, "aria-label": `${c.agent ?? "Claude"} is thinking` }, h("span", { class: "av" }), h("div", { class: "dots" }, h("i", {}), h("i", {}), h("i", {}))));
+  discussThinking = thinking ? c.id : null;
+  // A timeline whose scroll is not restored yet (two redraws in one frame) has nothing to save.
+  // One read at the bottom stays at the bottom, so a new reply is followed.
+  if (prevTl instanceof HTMLElement && prevTl.dataset.ready && !discussAt) discussScroll.set(c.id, prevTl.scrollHeight - prevTl.scrollTop - prevTl.clientHeight < 40 ? 1e9 : prevTl.scrollTop);
   const tl = h("div", { class: "dw-tl" }, h("div", { class: "dw-col" }, items ? (rows.length ? rows : h("div", { class: "dw-empty" }, `Nothing discussed yet. Write to ${c.agent ?? "Claude"} below.`)) : h("div", { class: "dw-empty" }, "Loading")));
   // S-68 v2: Build and Reject stay on the card and sheet, not in this header. The open animations
   // play once: a redraw (a click, a draft, a board change) marks the window and a shown part still.
@@ -4193,7 +4314,36 @@ function updateDiscussion(force = false) {
         h("div", { class: "dw-parts" }, PARTS.map(([label, title]) => h("button", { class: discussPart === label ? "on" : "", onclick: () => ((discussPart = discussPart === label ? null : label), (discussCompare = false), updateDiscussion(true)) }, label, partChanged(c, title) ? h("i", { title: "Changed in the latest version" }) : null))),
         h("button", { class: "kb", title: "Close (Esc)", onclick: closeDiscussion }, "x"),
       ),
-      h("div", { class: "dw-main" }, tl, h("div", { class: "dw-compose" }, h("div", { class: "box" }, input, h("button", { class: "send", title: "Send", onclick: () => void sendDiscussion(c, input) }, svg(`<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 11V3M3.5 6.5L7 3l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`))), discussError ? h("div", { class: "err" }, discussError) : null), panel),
+      h(
+        "div",
+        { class: "dw-main" },
+        tl,
+        h(
+          "div",
+          { class: "dw-compose" },
+          chips,
+          h(
+            "div",
+            {
+              class: "box",
+              ondragover: (e: DragEvent) => (e.preventDefault(), (e.currentTarget as HTMLElement).classList.add("drop")),
+              ondragleave: (e: DragEvent) => (e.currentTarget as HTMLElement).classList.remove("drop"),
+              ondrop: (e: DragEvent) => {
+                e.preventDefault();
+                (e.currentTarget as HTMLElement).classList.remove("drop");
+                if (e.dataTransfer?.files.length) addDiscussFiles(e.dataTransfer.files);
+              },
+            },
+            h("button", { class: "attach", title: "Attach files", onclick: () => picker.click() }, svg(`<svg width="16" height="16" viewBox="0 0 16 16"><path d="M10.5 4.5l-5 5a1.5 1.5 0 0 0 2.1 2.1l5.3-5.3a3 3 0 0 0-4.2-4.2L3.4 7.4a4.5 4.5 0 0 0 6.4 6.4l3.7-3.7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>`)),
+            picker,
+            input,
+            h("button", { class: "send", title: "Send", onclick: () => void sendDiscussion(c, input) }, svg(`<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 11V3M3.5 6.5L7 3l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`)),
+          ),
+          discussError ? h("div", { class: "err" }, discussError) : null,
+        ),
+        panel,
+      ),
+      discussImage ? h("div", { class: "dw-image", onclick: () => ((discussImage = null), updateDiscussion(true)) }, h("img", { src: discussImage, alt: "Attachment" })) : null,
     ),
   );
   discussRoot.replaceChildren(win);
@@ -4212,11 +4362,15 @@ function updateDiscussion(force = false) {
       else if (Date.now() > discussAtUntil) discussAt = null;
       discussScroll.set(c.id, t.scrollTop);
     } else if (!discussAt) t.scrollTop = discussScroll.get(c.id) ?? t.scrollHeight;
+    t.dataset.ready = "1";
     if (hadFocus || (!prevTl && !discussAt)) input.focus();
   });
 }
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && discussId && !viewer) closeDiscussion();
+  if (e.key === "Escape" && discussId && !viewer) {
+    if (discussImage) (discussImage = null), updateDiscussion(true);
+    else closeDiscussion();
+  }
 });
 // S-71: no event stream. The app tells the page about its board: "change" when the board files
 // change, "down" when the board process stopped (it is being started again), "up" when it is back.
@@ -4242,6 +4396,8 @@ window.addEventListener("resize", () => {
 
 load().then(() => {
   // A reload with #ID reopens that card (S-22); bring it into view, after the spotlight's own pan.
+  // S-68 req 16: a spec in discussion reopens in its discussion window instead.
+  if (openId && byId.get(openId)?.kind === "spec" && byId.get(openId)?.status === "discussing") openSheet(openId);
   if (openId) requestAnimationFrame(() => requestAnimationFrame(() => openId && panTo(openId, false)));
   connect();
 });

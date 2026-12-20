@@ -256,9 +256,16 @@ export const TOOLS: Tool[] = [
   {
     name: "spill_propose_delete",
     description:
-      "Propose deleting a card that should not exist: a duplicate, or a change drafted as a new spec that belongs on an existing one. Creates a question \"Delete <id>?\" (A. Delete it / B. Keep it) with your reason. Nothing is deleted until the user picks A; then the card, every link to it, and its open questions that block nothing else are removed. Only specs in draft, discussing, approved or rejected, and open or dropped questions; a done spec goes through spill_propose_replace. Never delete any other way, and never use it to undo the user's rejection. On B, keep the card and do not propose it again unless something changes.",
+      "Propose deleting an approved or rejected spec that should not exist: a duplicate, or a change drafted as a new spec that belongs on an existing one. (Drafts need no question: delete them with spill_delete.) Creates a question \"Delete <id>?\" (A. Delete it / B. Keep it) with your reason. Nothing is deleted until the user picks A; then the card, every link to it, its open questions that block nothing else, and a spec's designs and versions are removed. A spec queued since you asked is still deleted on A; one being built or done reopens the question with the reason. A done spec goes through spill_propose_replace. Never use it to undo the user's rejection. On B, keep the card and do not propose it again unless something changes.",
     inputSchema: { type: "object", properties: { id: str, reason: { ...str, description: "One or two sentences on why the card should not exist" } }, required: ["id", "reason"] },
     run: (b, a) => `Created ${summary(b.proposeDelete(a))}`,
+  },
+  {
+    name: "spill_delete",
+    description:
+      "Delete a draft right away, no question: a spec in draft or discussing (whatever its version or decisions) or an open or dropped question. Drafts are yours to rearrange, delete and organize freely. Removes the card, every link to it, its open questions that block nothing else, and a spec's designs and versions; decisions stay as the record. Approved and rejected specs need the user's say (spill_propose_delete); queued and active specs are refused; done specs go through spill_propose_replace.",
+    inputSchema: { type: "object", properties: { id: str, reason: { ...str, description: "One sentence on why, for the user's record" } }, required: ["id", "reason"] },
+    run: (b, a) => b.deleteDraft(a),
   },
   {
     name: "spill_rejections",

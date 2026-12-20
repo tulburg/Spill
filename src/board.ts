@@ -465,24 +465,52 @@ export class Board {
     return q;
   }
 
-  private checkDeletable(card: Card): void {
+  // S-53 v3 req 12: a draft is Claude's to delete, whatever its version and decisions; no question.
+  deleteDraft(args: { id: string; reason: string }): string {
+    const card = this.store.get(args.id);
+    const reason = args.reason?.trim();
+    if (!reason) throw new Error("Say why the card should be deleted");
+    const free = card.kind === "spec" ? ["draft", "discussing"].includes(card.status) : card.kind === "question" && ["open", "dropped"].includes(card.status);
+    if (!free) {
+      if (card.kind === "spec" && ["approved", "rejected"].includes(card.status)) throw new Error(`${card.id} is ${card.status}; the user decides: propose it with spill_propose_delete`);
+      this.checkDeletable(card);
+      throw new Error(`${card.id} is a ${card.kind}; only draft or discussing specs and open or dropped questions can be deleted`);
+    }
+    return this.removeCard(card, reason);
+  }
+
+  private checkDeletable(card: Card, queuedOk = false): void {
     if (card.kind === "spec" && card.status === "done") throw new Error(`${card.id} is done; propose replacing it with spill_propose_replace instead`);
+    // S-53 v2 req 10: picking A is the user's own say, so a spec queued since the question still goes.
+    if (queuedOk && card.kind === "spec" && card.status === "queued") return;
     if (!DELETABLE[card.kind]?.includes(card.status))
       throw new Error(`${card.id} is ${card.status}; only ${Object.entries(DELETABLE).map(([k, v]) => `${k}s that are ${v.join(", ")}`).join(", or ")} can be deleted`);
   }
 
   // S-53: the user picked A on a delete question. Removes the card, the links to it, and its open
   // questions that block nothing else. The question stays, answered, as the record.
-  private deleteCard(q: Card, id: string): void {
+  private deleteCard(q: Card, id: string, d: Card): void {
     if (!this.store.has(id)) return;
     const card = this.store.get(id);
     try {
-      this.checkDeletable(card);
+      this.checkDeletable(card, true);
     } catch (e) {
-      this.addComment(q, `Not deleted: ${(e as Error).message}`);
+      // S-53 v2 req 10: a delete that cannot happen reopens the question and says why.
+      const why = (e as Error).message;
+      q.status = "open";
+      q.links = q.links.filter((l) => !(l.type === "answered_by" && l.target === d.id));
+      this.addComment(q, `Not deleted: ${why}`);
       this.store.save(q);
+      this.store.log({ actor: "auto", action: "comment", card: q.id, detail: `Not deleted, question reopened: ${why}` });
       return;
     }
+    this.removeCard(card, q.body.split("\n\n")[0].trim(), q);
+  }
+
+  // Removes a card, the links to it, its open questions that block nothing else, and (S-53 v2 req 8)
+  // a spec's designs and versions. `q` is the delete question, kept as the record.
+  private removeCard(card: Card, reason: string, q?: Card): string {
+    const id = card.id;
     const gone = new Set([id]);
     for (const l of card.links.filter((l) => l.type === "blocked_by")) {
       const b = this.store.has(l.target) ? this.store.get(l.target) : undefined;
@@ -490,19 +518,22 @@ export class Board {
     }
     for (const c of this.store.all()) {
       if (gone.has(c.id)) continue;
-      const keep = c.links.filter((l) => !gone.has(l.target) || (c.id === q.id && l.type === "deletes"));
+      const keep = c.links.filter((l) => !gone.has(l.target) || (c.id === q?.id && l.type === "deletes"));
       if (keep.length !== c.links.length) {
         c.links = keep;
         this.store.save(c);
       }
     }
     for (const g of gone) this.store.remove(g);
+    const designs = card.kind === "spec" && this.store.removeSpecFiles(id);
     const f = this.store.focus();
     if (f && [...f.discussing, ...f.next].some((x) => gone.has(x)))
       this.store.saveFocus({ ...f, discussing: f.discussing.filter((x) => !gone.has(x)), next: f.next.filter((x) => !gone.has(x)) });
-    const reason = q.body.split("\n\n")[0].trim();
     const also = [...gone].filter((g) => g !== id);
-    this.store.log({ actor: this.actor, action: "delete", card: id, detail: `deleted ${id}: ${reason}${also.length ? ` (with ${also.join(", ")})` : ""}` });
+    const extra = [also.length ? `with ${also.join(", ")}` : "", designs ? "designs removed" : ""].filter(Boolean).join("; ");
+    const detail = `deleted ${id}: ${reason}${extra ? ` (${extra})` : ""}`;
+    this.store.log({ actor: this.actor, action: "delete", card: id, detail });
+    return detail;
   }
 
   // The replacement spec of a confirmed proposal for `card`, if the user picked A.
@@ -583,7 +614,7 @@ export class Board {
     // S-53: A on a delete question deletes the card; B keeps it.
     const del = q?.links.find((l) => l.type === "deletes");
     if (q && del) {
-      if (/^A\./.test(d.title)) this.deleteCard(q, del.target);
+      if (/^A\./.test(d.title)) this.deleteCard(q, del.target, d);
       return d;
     }
     // S-46: a design question answered with a variant (or "Approve this design") records the choice

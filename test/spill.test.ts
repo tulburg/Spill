@@ -365,13 +365,76 @@ describe("deleting a card (S-53)", () => {
     expect(() => claude.proposeDelete({ id: s.id, reason: "x" })).toThrow("spill_propose_replace");
   });
 
-  test("a card that moved on before the answer is not deleted", () => {
+  test("a spec queued after the question is deleted on A; one being built reopens the question (v2 req 10)", () => {
     const s = claude.draftSpec({ title: "a" });
     const q = claude.proposeDelete({ id: s.id, reason: "Not needed." });
     user.build({ id: s.id });
     user.answer({ id: q.id, picks: ["A"] });
-    expect(store.has(s.id)).toBe(true);
-    expect(store.get(q.id).comments).toContain("Not deleted");
+    expect(store.has(s.id)).toBe(false);
+    expect(store.get(q.id).status).toBe("answered");
+
+    const t = claude.draftSpec({ title: "b" });
+    const q2 = claude.proposeDelete({ id: t.id, reason: "Also not needed." });
+    user.build({ id: t.id });
+    claude.setStatus({ id: t.id, status: "active" });
+    user.answer({ id: q2.id, picks: ["A"] });
+    expect(store.has(t.id)).toBe(true);
+    const back = store.get(q2.id);
+    expect(back.status).toBe("open");
+    expect(back.links.some((l) => l.type === "answered_by")).toBe(false);
+    expect(back.comments).toContain("Not deleted");
+    expect(store.events().at(-1)).toMatchObject({ card: q2.id, action: "comment", detail: expect.stringContaining("is active") });
+  });
+
+  test("deleting a spec removes its designs and versions, and the board still loads (v2 req 8)", async () => {
+    const s = claude.draftSpec({ title: "Docks", body: "## Purpose\nx" });
+    claude.update({ id: s.id, body: "## Purpose\ny" });
+    new Designs(store).createArtboard({ spec: s.id, title: "One", styles: { width: "400px", height: "300px" } });
+    expect(existsSync(join(store.dir, "designs", s.id))).toBe(true);
+    const detail = claude.deleteDraft({ id: s.id, reason: "Drafted twice." });
+    expect(detail).toContain("designs removed");
+    for (const p of [join(store.dir, "designs", s.id), join(store.dir, "versions", `${s.id}.jsonl`), join(store.dir, "versions", "designs", `${s.id}.jsonl`)]) expect(existsSync(p)).toBe(false);
+    const r = await boardHandler(store, () => {}).handle(new Request("http://x/api/board"));
+    expect(r.status).toBe(200);
+  });
+
+  test("a design folder with no card does not fail the board (v2 req 9)", async () => {
+    const s = claude.draftSpec({ title: "Kept" });
+    new Designs(store).createArtboard({ spec: s.id, title: "One", styles: { width: "400px", height: "300px" } });
+    mkdirSync(join(store.dir, "designs", "S-999"), { recursive: true });
+    writeFileSync(join(store.dir, "designs", "S-999", "index.json"), JSON.stringify({ next: 2, artboards: [{ id: "ab-1", title: "x", variant: "", width: "10px", height: "10px", created: "" }] }));
+    const r = await boardHandler(store, () => {}).handle(new Request("http://x/api/board"));
+    expect(r.status).toBe(200);
+    expect(new Designs(store).list().map((x) => x.spec)).toEqual([s.id]);
+  });
+
+  test("spill_delete removes drafts at once and refuses anything with the user's say behind it (v3 req 12)", () => {
+    const s = claude.draftSpec({ title: "Draft with history", body: "## Purpose\nx" });
+    claude.update({ id: s.id, body: "## Purpose\ny" });
+    const q = claude.ask({ title: "Which?", body: "- A. One\n- B. Two", blocks: [s.id] });
+    const d = user.answer({ id: q.id, picks: ["A"] });
+    claude.link({ from: s.id, type: "depends_on", to: (d as any)?.id ?? store.get(q.id).links.find((l) => l.type === "answered_by")!.target });
+    claude.setStatus({ id: s.id, status: "discussing" });
+    const open = claude.ask({ title: "Stray question" });
+    expect(claude.deleteDraft({ id: s.id, reason: "Belongs on another spec." })).toContain(`deleted ${s.id}`);
+    expect(store.has(s.id)).toBe(false);
+    claude.deleteDraft({ id: open.id, reason: "Not needed." });
+    expect(store.has(open.id)).toBe(false);
+    // Decisions stay, without links to the deleted spec.
+    const dec = store.all().find((c) => c.kind === "decision")!;
+    expect(dec.links.some((l) => l.target === s.id)).toBe(false);
+
+    const a = claude.draftSpec({ title: "Approved" });
+    a.status = "approved";
+    store.save(a);
+    expect(() => claude.deleteDraft({ id: a.id, reason: "x" })).toThrow("spill_propose_delete");
+    user.build({ id: a.id });
+    expect(() => claude.deleteDraft({ id: a.id, reason: "x" })).toThrow("is queued");
+    claude.setStatus({ id: a.id, status: "active" });
+    expect(() => claude.deleteDraft({ id: a.id, reason: "x" })).toThrow("is active");
+    claude.setStatus({ id: a.id, status: "done" });
+    expect(() => claude.deleteDraft({ id: a.id, reason: "x" })).toThrow("spill_propose_replace");
+    expect(() => claude.deleteDraft({ id: dec.id, reason: "x" })).toThrow();
   });
 });
 
@@ -461,11 +524,11 @@ describe("agent tools", () => {
   const call = (name: string, args: object = {}) =>
     run(store, name, args) as any;
 
-  test("spill help lists the 36 tools in order", () => {
+  test("spill help lists the 37 tools in order", () => {
     expect(toolList().split("\n").map((l) => l.split(" ")[0])).toEqual([
       "spill_board", "spill_get", "spill_ask", "spill_section",
       "spill_draft_spec", "spill_update",
-      "spill_set_status", "spill_comment", "spill_link", "spill_unlink", "spill_record", "spill_files", "spill_propose_replace", "spill_propose_delete", "spill_rejections", "spill_agents", "spill_assign", "spill_task", "spill_task_done", "spill_focus", "spill_checks", "spill_progress", "spill_reply", "spill_inbox",
+      "spill_set_status", "spill_comment", "spill_link", "spill_unlink", "spill_record", "spill_files", "spill_propose_replace", "spill_propose_delete", "spill_delete", "spill_rejections", "spill_agents", "spill_assign", "spill_task", "spill_task_done", "spill_focus", "spill_checks", "spill_progress", "spill_reply", "spill_inbox",
       "spill_design_list", "spill_design_create_artboard", "spill_design_write_html", "spill_design_read", "spill_design_update_styles", "spill_design_duplicate", "spill_design_delete", "spill_design_screenshot", "spill_design_feedback", "spill_design_reply",
       "spill_batch", "spill_logs",
     ]);
@@ -1909,6 +1972,23 @@ describe("a spec's discussion (S-68)", () => {
     expect(await get()).toContain("designs");
     claude.ask({ title: "Sign off the window", body: "- A. Approve\n- B. Needs changes", blocks: [s.id], design: true });
     expect(await get()).not.toContain("designs");
+  });
+
+  test("a discussion message carries attached files to the agent (S-68 req 15)", async () => {
+    const s = claude.draftSpec({ title: "Docks" });
+    const h = boardHandler(store, () => {});
+    const send = (body: any) => h.handle(new Request(`http://x/api/cards/${s.id}/comment`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+    expect((await send({ text: "Like this", files: [{ name: "shot.png", data: Buffer.from("png").toString("base64") }] })).ok).toBe(true);
+    // A file alone is a message too.
+    expect((await send({ text: "", files: [{ name: "notes.txt", data: Buffer.from("hi").toString("base64") }] })).ok).toBe(true);
+    const items = await (await h.handle(new Request(`http://x/api/cards/${s.id}/discussion`))).json();
+    const [a, b] = items.filter((i: any) => i.type === "comment").map((i: any) => i.text);
+    const path = /\[attached: (.+)\]$/.exec(a)![1];
+    expect(a.startsWith("Like this [attached: ")).toBe(true);
+    expect(readFileSync(path, "utf8")).toBe("png");
+    expect(b).toMatch(/^\[attached: .+notes\.txt\]$/);
+    // The agent's inbox line is the comment event's detail.
+    expect(store.events().some((e) => e.card === s.id && e.action === "comment" && e.detail === a)).toBe(true);
   });
 });
 

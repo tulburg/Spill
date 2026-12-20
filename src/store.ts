@@ -270,6 +270,15 @@ export class Store {
     if (existsSync(p)) rmSync(p);
   }
 
+  // S-53 v2 req 8: a deleted spec takes its designs, design versions and text versions with it.
+  // True when it had designs.
+  removeSpecFiles(id: string): boolean {
+    const designs = join(this.dir, "designs", id);
+    const had = existsSync(designs);
+    for (const p of [designs, join(this.dir, "versions", "designs", `${id}.jsonl`), join(this.dir, "versions", `${id}.jsonl`)]) if (existsSync(p)) rmSync(p, { recursive: true, force: true });
+    return had;
+  }
+
   // Next free ID for a kind. Never reuses a number, even if its file was removed.
   nextId(kind: Kind): string {
     const prefix = PREFIX[kind];
