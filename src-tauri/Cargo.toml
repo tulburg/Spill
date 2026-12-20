@@ -1,6 +1,6 @@
 [package]
 name = "spill-app"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2021"
 
 # An unbundled macOS app takes its menu bar and Dock name from the executable.
