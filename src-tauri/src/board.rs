@@ -7,8 +7,9 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -19,7 +20,9 @@ use tauri::UriSchemeResponder;
 pub struct Board {
     pub root: PathBuf,
     child: Mutex<Option<Child>>,
-    stdin: Mutex<Option<ChildStdin>>,
+    // Lines for the board's stdin; a thread of their own writes them, so a full pipe never holds up
+    // the main thread.
+    stdin: Mutex<Option<Sender<String>>>,
     pending: Mutex<HashMap<u64, UriSchemeResponder>>,
     next: AtomicU64,
     pub closed: AtomicBool,
@@ -97,7 +100,16 @@ impl Board {
             .map_err(|e| e.to_string())?;
         let out = child.stdout.take().ok_or("no stdout")?;
         let err = child.stderr.take();
-        *self.stdin.lock().unwrap() = child.stdin.take();
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        let (tx, rx) = channel::<String>();
+        thread::spawn(move || {
+            for line in rx {
+                if stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+        *self.stdin.lock().unwrap() = Some(tx);
         *self.child.lock().unwrap() = Some(child);
         let board = self.clone();
         let on2 = on.clone();
@@ -131,14 +143,15 @@ impl Board {
                 let status = parts.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(500);
                 let kind = parts.next().unwrap_or("").to_string();
                 let body = b64_decode(parts.next().unwrap_or(""));
-                if let Some(r) = board.pending.lock().unwrap().remove(&id) {
+                if let Some(r) = board.take(id) {
                     reply(r, status, &kind, body);
                 }
             }
             // The process is gone: fail what it never answered, then start it again.
             let status = board.child.lock().unwrap().take().map(|mut c| c.wait().map(|s| s.to_string()).unwrap_or_default()).unwrap_or_default();
             *board.stdin.lock().unwrap() = None;
-            for (_, r) in board.pending.lock().unwrap().drain() {
+            let left: Vec<_> = board.pending.lock().unwrap().drain().map(|(_, r)| r).collect();
+            for r in left {
                 reply(r, 503, "text/plain", b"The board is restarting".to_vec());
             }
             if board.closed.load(Ordering::SeqCst) {
@@ -157,15 +170,22 @@ impl Board {
         Ok(())
     }
 
+    // Take a waiting request off the list. The lock is released before the caller replies: a reply waits
+    // for the main thread, and the main thread takes this lock to send the next request, so replying
+    // while holding it freezes the app.
+    fn take(&self, id: u64) -> Option<UriSchemeResponder> {
+        self.pending.lock().unwrap().remove(&id)
+    }
+
     // Send a window's request down the pipe; the reader thread answers it.
     pub fn request(&self, req: Request<Vec<u8>>, r: UriSchemeResponder) {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let kind = req.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").replace(['\t', '\n'], " ");
         let line = format!("{id}\t{}\t{}\t{kind}\t{}\n", req.method(), req.uri(), b64_encode(req.body()));
         self.pending.lock().unwrap().insert(id, r);
-        let sent = self.stdin.lock().unwrap().as_mut().is_some_and(|s| s.write_all(line.as_bytes()).and_then(|_| s.flush()).is_ok());
+        let sent = self.stdin.lock().unwrap().as_ref().is_some_and(|s| s.send(line).is_ok());
         if !sent {
-            if let Some(r) = self.pending.lock().unwrap().remove(&id) {
+            if let Some(r) = self.take(id) {
                 reply(r, 503, "text/plain", b"The board is restarting".to_vec());
             }
         }

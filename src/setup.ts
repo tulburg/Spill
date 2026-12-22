@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { findTool, printable, readArgs, runTool, toolList } from "./call";
 import { Store } from "./store";
 import { inboxLine } from "./wake";
+import { COMPILED } from "./self";
 
 // S-72: the templates are bundled into spill, so setup works from the installed binary.
 import TEMPLATE_RULES from "../.spill/SPILL.md" with { type: "text" };
@@ -89,4 +90,56 @@ export async function callTool(store: Store, name: string | undefined, argv: str
   }
   const r = runTool(store, tool.name, args);
   return { ok: r.ok, text: printable(r) };
+}
+
+// S-73 (D-88): the one line the user pastes into any agent to connect it to this board. It names
+// `spill` when spill is on the PATH, else the app's own copy, so it works with nothing installed.
+export function spillOnPath(): string | null {
+  return ["/usr/local/bin/spill", join(homedir(), ".local", "bin", "spill"), "/opt/homebrew/bin/spill", join(homedir(), ".bun", "bin", "spill")].find((p) => existsSync(p)) ?? null;
+}
+export function spillCommand(): string {
+  if (spillOnPath() || !COMPILED) return "spill";
+  return process.execPath;
+}
+const shq = (p: string) => (/^[\w./~-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
+export function connectLine(root: string): string {
+  const home = homedir();
+  const path = root === home || root.startsWith(`${home}/`) ? `~${root.slice(home.length)}` : root;
+  return `Connect to my Spill board: run \`${shq(spillCommand())} agent connect ${shq(path)}\` and follow what it prints.`;
+}
+
+// S-73 req 3: what an agent gets in one step when it connects: what to do, the user's messages (the
+// first message, on a new board), the board, then how to work. The messages come first and the long
+// instructions last, because agents cut long command output short; and the inbox is left unread, so
+// the agent's own spill_inbox still shows what is new.
+export async function connectText(store: Store, name: string): Promise<string> {
+  const root = dirname(store.dir);
+  const spill = shq(spillCommand());
+  const rulesFile = join(store.dir, "SPILL.md");
+  const rules = existsSync(rulesFile) ? readFileSync(rulesFile, "utf8") : TEMPLATE_RULES;
+  const board = await callTool(store, "spill_board");
+  const messages = store.events().filter((e) => e.card === "-" && e.action === "message");
+  const empty = !store.all().some((c) => c.kind !== "section");
+  return [
+    `Connected as ${name} to the Spill board of ${store.config().project || basename(root)} (${root}).`,
+    "",
+    "What to do now:",
+    `1. Work from the project folder: cd ${shq(root)}. Reach the board with \`${spill} call TOOL --flag value\` (\`${spill} help tools\` lists the tools${spill === "spill" ? "" : "; spill is not on the PATH, so use this full path"}).`,
+    `2. Read the instructions: ${rulesFile} (also printed at the end of this reply). They are how you work here.`,
+    empty && messages.length
+      ? "3. The board has no cards yet: build it from the user's first message below (sections, draft specs, questions for what it leaves open), then reply with spill_reply. From then on work the board as the instructions say."
+      : empty
+        ? "3. The board is blank: the user has not written the first message yet. Tell them to describe the project in Spill's chat box, and draft nothing until it arrives."
+        : "3. Call spill_inbox and act on what is new, as the instructions say.",
+    "Never ask the user to come back to this chat: everything happens on the board.",
+    "",
+    ...(messages.length
+      ? [`===== ${empty ? "The user's first message" : "The user's messages"} =====`, ...messages.slice(empty ? 0 : -5).map((e) => `${e.at.slice(0, 16).replace("T", " ")}  ${e.detail ?? ""}`), ""]
+      : []),
+    "===== The board (spill_board) =====",
+    board.text,
+    "",
+    `===== ${rulesFile} =====`,
+    rules.trim(),
+  ].join("\n");
 }

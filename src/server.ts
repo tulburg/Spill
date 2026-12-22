@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Board } from "./board";
 import { Agents, agentFor, parallelLimit, projectDefault, setParallelLimit, setProjectDefault, splitCommand } from "./agents";
+import { connectLine } from "./setup";
 import { type Runner, readStatuses } from "./run";
 import { Designs } from "./designs";
 import { writeLog } from "./log";
@@ -334,7 +335,9 @@ export function boardHandler(store: Store, onChange: () => void = () => {}, runn
       "/api/agents": {
         GET: () => {
           const agents = new Agents();
-          return json({ agents: agents.list(), default: agentFor(store, undefined, agents)?.name ?? null, projectDefault: projectDefault(store) ?? null, parallel: parallelLimit(store) });
+          // S-73: the sessions that joined this board, and the line that connects one.
+          const root = dirname(store.dir);
+          return json({ agents: agents.list(), default: agentFor(store, undefined, agents)?.name ?? null, projectDefault: projectDefault(store) ?? null, parallel: parallelLimit(store), joined: agents.joinedTo(root), connectLine: connectLine(root) });
         },
         POST: async (req: Request) => {
           const b = (await req.json().catch(() => ({}))) as { action?: string; name?: string; command?: string; parallel?: number };
@@ -348,6 +351,7 @@ export function boardHandler(store: Store, onChange: () => void = () => {}, runn
             } else if (b.action === "test") return json({ ok: true, agent: await agents.test(name, 60_000) });
             else if (b.action === "default") setProjectDefault(store, name, agents);
             else if (b.action === "parallel") setParallelLimit(store, Number(b.parallel));
+            else if (b.action === "leave") agents.leave(name, dirname(store.dir));
             else throw new Error("Unknown action");
             onChange();
             return json({ ok: true });

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { Board } from "./board";
 import { toolHelp, toolList } from "./call";
 import { formatLog, logFile, readLog } from "./log";
-import { callTool, setupFiles, setupNext, setupRoot } from "./setup";
+import { callTool, connectText, setupFiles, setupNext, setupRoot } from "./setup";
 import { runPipe } from "./pipe";
 import { Runner } from "./run";
 import { type Agent, Agents, projectDefault, setProjectDefault } from "./agents";
@@ -43,7 +43,8 @@ const USAGE = `spill: the spec board, from the terminal
                                   or (--session) it stays open and takes stream-json messages
   spill agent test NAME           run it once and report whether it is available
   spill agent remove NAME         disconnect it (its cards stay)
-  spill agent default NAME [--project]   the default agent, app-wide or for this project (none clears it)`;
+  spill agent default NAME [--project]   the default agent, app-wide or for this project (none clears it)
+  spill agent connect [PATH] [--name NAME]   join this session to the board at PATH (default here) and print how to work it`;
 
 const TAURI_DIR = join(import.meta.dir, "..", "src-tauri");
 
@@ -139,6 +140,19 @@ async function agentCommand(args: string[]): Promise<void> {
       agents.setDefault(name);
       return console.log(`${name} is the default agent`);
     }
+    // S-73 (D-87, D-88): a session joins the board itself and gets everything it needs in one reply.
+    case "connect": {
+      const nameAt = args.indexOf("--name");
+      const given = nameAt > 0 ? args[nameAt + 1] : undefined;
+      const pathArg = args.slice(1).find((a, i, all) => !a.startsWith("--") && all[i - 1] !== "--name");
+      const dir = (pathArg ?? process.cwd()).replace(/^~(?=$|\/)/, homedir());
+      const store = new Store(findSpillDir(dir));
+      const root = dirname(store.dir);
+      const who = given ?? (process.env.CLAUDECODE ? "claude-code" : process.env.CODEX_SANDBOX || process.env.CODEX_HOME ? "codex" : process.env.OPENCODE ? "opencode" : "agent");
+      agents.join(who, root);
+      store.log({ actor: "claude", action: "connect", card: "-", detail: `${who} connected` });
+      return console.log(await connectText(store, who));
+    }
     case "list":
     case undefined: {
       const all = agents.list();
@@ -213,6 +227,11 @@ function main(argv: string[]): void {
   }
   if (cmd === "call") {
     if (rest[0] && (rest[1] === "--help" || rest[1] === "-h")) return void console.log(toolHelp(rest[0]));
+    // S-73: a call from a session Spill does not run marks the board's joined session as seen.
+    if (!process.env.SPILL_AGENT)
+      try {
+        new Agents().touch(dirname(store.dir));
+      } catch {}
     callTool(store, rest[0], rest.slice(1))
       .then((r) => (r.ok ? console.log(r.text) : fail(new Error(r.text))))
       // A pipe left open by the caller must not keep the process alive.

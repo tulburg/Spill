@@ -124,7 +124,23 @@ To build `Spill.app` and `Spill.zip` yourself (into `dist/`):
 
 Or run from a clone, with bun: `git clone https://github.com/tulburg/Spill.git`, then `cd Spill && bun link`.
 
-Then tell your agent, in the project, "Setup spill". That is the only message you need to send: the agent runs the command below and follows what it prints, and everything after that happens on the board.
+### Getting started
+
+1. In Spill, choose **File > New Project...** (Cmd+Shift+N) and pick or create the project's folder. Spill gives it a board and opens it blank, on the chat box.
+2. Describe the project in the chat box: a few lines, a README, or files.
+3. Under the chat box, press **Copy connect line** and paste the line into any agent session that runs commands (Claude Code, Codex, OpenCode, a local agent). It reads:
+
+   ```
+   Connect to my Spill board: run `spill agent connect ~/Developer/Harborlight` and follow what it prints.
+   ```
+
+   The agent runs it, joins the board, gets the instructions, the board and your first message in one reply, and drafts the board. You don't go back to the agent: everything after that happens on the board. When `spill` is not on your PATH, the line names the app's own copy, so nothing has to be installed first.
+
+The board shows the connected agent and when it was last seen (the top bar, and Settings > Agents). **Connect an agent...** in the project menu copies the line again. A session that joined this way sees the board when it calls `spill_inbox`; to have Spill start an agent on each action instead, add it in Settings > Agents or with `spill agent add`.
+
+### Setting up from the terminal
+
+`spill setup`, run in the project folder, does what New Project does:
 
 ```bash
 spill setup

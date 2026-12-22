@@ -194,7 +194,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "spill_comment",
-    description: 'Add a comment to a card\'s thread. On a spec this is its discussion (S-68): the user writes to you in the spec\'s discussion window, which reaches your inbox as a comment on that spec, and you answer there with spill_comment on the same spec. On an active spec, "Req 2 done" or "Reqs 1-3 done" moves its progress bar. Write in Markdown (headings, lists, checklists, code, links): the app shows it formatted.',
+    description: 'Add a comment to a card\'s thread. On a spec this is its discussion (S-68): the user writes to you in the spec\'s discussion window, which reaches your inbox as a comment on that spec, and you answer there with spill_comment on the same spec. Those messages are chat, never a change request, even on a done spec: if one asks for a change to a done spec, say so and point the user to the sheet\'s update box. On an active spec, "Req 2 done" or "Reqs 1-3 done" moves its progress bar. Write in Markdown (headings, lists, checklists, code, links): the app shows it formatted.',
     inputSchema: { type: "object", properties: { id: str, text: str }, required: ["id", "text"] },
     run: (b, a) => {
       const c = b.comment(a);

@@ -56,6 +56,10 @@ draft -> discussing -> queued -> active -> done
   checklists, code blocks, links): every message in the app shows formatted, and what the user
   writes reaches you as Markdown too. Questions that block a spec, and its design sign-offs, show
   on that timeline instead of the canvas. A discussion never moves the spec by itself.
+  Discussion messages are chat, never change requests, on a done spec too (S-68 req 19): answer
+  them, but do not treat one as an update request or start building from it. When a chat about a
+  done spec turns into a change, say so in your reply and point the user to the sheet's "How should
+  S-n be updated?" box; only an `update_request` in your inbox lets you build a done spec again.
 - `queued`: the user pressed **Build** (`spill build`; `spill approve` is an alias). Build is the
   one go (S-29, D-45): one press approves and queues the spec, and there is no separate approve
   step. **Build means build**: start queued specs without being asked, one at a time, in the order
@@ -332,7 +336,15 @@ the rules above, and the app picks it up at once.
 
 ## 5. Setting Spill up in a project
 
-Run `spill setup` in the project's folder and follow what it prints (S-62). It creates the board
+The way to start (S-73): the user creates the project in Spill (File > New Project...), writes the
+first message there, and pastes the board's connect line into an agent session. The line asks you
+to run `spill agent connect PATH`: run it and follow what it prints. It joins you to the board
+(Spill lists you as connected), and its reply holds everything you need: these instructions, the
+board and your inbox, which on a new board is the user's first message. Build the board from it and
+work the board from then on; never ask the user to come back to the chat where they pasted the line.
+`--name NAME` sets the name the board shows for you.
+
+When the user asks you to set Spill up from the terminal instead, run `spill setup` in the project's folder and follow what it prints (S-62). It creates the board
 files, adds a pointer to this file in `CLAUDE.md` (or `AGENTS.md`), and opens the app. Never write those files by hand, and never ask the user to start a new session
 or send another message: the message that asked for setup is the only one they send. An old
 `spill` entry in `.mcp.json` from an earlier setup is removed.

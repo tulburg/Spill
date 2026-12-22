@@ -292,6 +292,37 @@ fn bundled_spill() -> Option<PathBuf> {
     spill.is_file().then_some(spill)
 }
 
+// S-73 req 1: a spill command line with these arguments (the bundled binary, else bun and the source).
+fn spill_command(args: &[&str]) -> Vec<String> {
+    let mut cmd = match (std::env::var("SPILL_CLI").is_err()).then(bundled_spill).flatten() {
+        Some(spill) => vec![spill.to_string_lossy().into()],
+        None => vec![bun_path(), std::env::var("SPILL_CLI").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts").into())],
+    };
+    cmd.extend(args.iter().map(|a| a.to_string()));
+    cmd
+}
+
+// S-73 req 1: New Project picks or creates a folder, gives it a board (what `spill setup` does) and
+// opens it blank, on the chat box. A folder that already has a board just opens.
+fn new_project(app: &AppHandle) {
+    let script = "POSIX path of (choose folder with prompt \"Choose or create a folder for the new project\")";
+    let Ok(o) = Command::new("osascript").args(["-e", script]).output() else { return };
+    let path = String::from_utf8_lossy(&o.stdout).trim().trim_end_matches('/').to_string();
+    if !o.status.success() || path.is_empty() {
+        return;
+    }
+    let dir = PathBuf::from(&path);
+    if !dir.join(".spill").join("config.json").exists() {
+        let cmd = spill_command(&["setup", "--no-open"]);
+        match Command::new(&cmd[0]).args(&cmd[1..]).current_dir(&dir).output() {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => return alert("Could not set up the project", String::from_utf8_lossy(&out.stderr).trim()),
+            Err(e) => return alert("Could not set up the project", &e.to_string()),
+        }
+    }
+    open_project(app, &dir);
+}
+
 fn board_command() -> Vec<String> {
     if std::env::var("SPILL_CLI").is_err() {
         if let Some(spill) = bundled_spill() {
@@ -552,6 +583,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         "File",
         true,
         &[
+            &MenuItem::with_id(app, "new", "New Project...", true, Some("CmdOrCtrl+Shift+N"))?,
             &MenuItem::with_id(app, "open", "Open Project...", true, Some("CmdOrCtrl+O"))?,
             &Submenu::with_items(app, "Open Recent", true, &recent_refs)?,
             &sep()?,
@@ -618,6 +650,10 @@ fn refresh_menu(app: &AppHandle) {
 
 fn on_menu(app: &AppHandle, id: &str) {
     match id {
+        "new" => {
+            let app = app.clone();
+            thread::spawn(move || new_project(&app));
+        }
         "open" => {
             let app = app.clone();
             thread::spawn(move || {

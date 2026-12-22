@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { Board } from "../src/board";
 import { Designs } from "../src/designs";
 import { LOG_MAX, logFile, readLog, writeLog } from "../src/log";
@@ -14,7 +14,7 @@ import { Runner, agentsLine, readStatus, workPrompt } from "../src/run";
 import { lineDiff } from "../src/diff";
 import { TOOLS } from "../src/tools";
 import { Store, formatCard, parseCard } from "../src/store";
-import { callTool, setupFiles, setupNext, setupRoot } from "../src/setup";
+import { callTool, connectLine, connectText, setupFiles, setupNext, setupRoot } from "../src/setup";
 import { inboxLine } from "../src/wake";
 
 const REPO_SPILL = join(import.meta.dir, "..", ".spill");
@@ -1607,6 +1607,48 @@ describe("connected agents (S-74)", () => {
     expect(m.state).toBe("not available");
     expect(m.error).toBeTruthy();
     expect(a.get("failing")?.state).toBe("not available");
+  });
+});
+
+describe("connect any agent by pasting the board's line (S-73)", () => {
+  const list = () => new Agents(join(dir, "home", ".spill", "agents.json"));
+  const root = () => dirname(dir);
+
+  test("a session joins a board, is seen on later calls, and can be removed; runnable agents are untouched", () => {
+    const a = list();
+    a.add("runner", ["x"]);
+    const j = a.join("claude-code", root());
+    expect(a.joinedTo(root()).map((x) => x.name)).toEqual(["claude-code"]);
+    expect(a.joinedTo("/elsewhere")).toEqual([]);
+    a.touch(root(), new Date(Date.parse(j.seen) + 30_000));
+    expect(a.joinedTo(root())[0].seen).toBe(j.seen);
+    const later = new Date(Date.parse(j.seen) + 120_000);
+    a.touch(root(), later);
+    expect(a.joinedTo(root())[0].seen).toBe(later.toISOString());
+    a.add("second", ["y"]);
+    expect(a.joinedTo(root()).length).toBe(1);
+    expect(a.list().map((x) => x.name)).toEqual(["runner", "second"]);
+    a.leave("claude-code", root());
+    expect(a.joinedTo(root())).toEqual([]);
+    expect(() => a.join("bad name", root())).toThrow();
+  });
+
+  test("the connect line names spill agent connect and the board's folder", () => {
+    expect(connectLine(root())).toBe(`Connect to my Spill board: run \`spill agent connect ${root()}\` and follow what it prints.`);
+    expect(connectLine(join(homedir(), "Developer", "Harbor light"))).toContain("agent connect '~/Developer/Harbor light'");
+  });
+
+  test("connecting gives the instructions, the board and the first message in one reply", async () => {
+    writeFileSync(join(dir, "SPILL.md"), "# Using Spill in this project\nRULES-MARKER\n");
+    new Board(store, "user").message("A tide clock for surfers");
+    const t = await connectText(store, "codex");
+    expect(t).toContain("Connected as codex");
+    expect(t).toContain("RULES-MARKER");
+    expect(t).toContain("===== The board (spill_board) =====");
+    expect(t).toContain("A tide clock for surfers");
+    // The message comes before the long instructions, and the inbox is left for the agent's own call.
+    expect(t.indexOf("A tide clock for surfers")).toBeLessThan(t.indexOf("RULES-MARKER"));
+    expect((await callTool(store, "spill_inbox")).text).toContain("A tide clock for surfers");
   });
 });
 

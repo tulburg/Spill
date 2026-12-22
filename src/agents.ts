@@ -18,9 +18,18 @@ export interface Agent {
   error?: string;
   testedAt?: string;
 }
+// S-73 (D-87): a session that joined a board itself with `spill agent connect`. Spill does not start
+// it; it is listed so the board can show who is connected and when it was last seen.
+export interface Joined {
+  name: string;
+  board: string;
+  at: string;
+  seen: string;
+}
 interface AgentFile {
   agents: Agent[];
   default?: string;
+  joined?: Joined[];
 }
 
 // S-75: one user message in the stream-json format a long-running agent reads on stdin.
@@ -42,7 +51,7 @@ export class Agents {
   private read(): AgentFile {
     if (!existsSync(this.file)) return { agents: [] };
     const raw = JSON.parse(readFileSync(this.file, "utf8"));
-    return { agents: Array.isArray(raw.agents) ? raw.agents : [], default: raw.default };
+    return { agents: Array.isArray(raw.agents) ? raw.agents : [], default: raw.default, joined: Array.isArray(raw.joined) ? raw.joined : [] };
   }
   private write(f: AgentFile): void {
     mkdirSync(dirname(this.file), { recursive: true });
@@ -57,6 +66,35 @@ export class Agents {
   }
   appDefault(): string | undefined {
     return this.read().default;
+  }
+
+  // S-73: a session joins a board (its project folder). Joining again under the same name refreshes it.
+  join(name: string, board: string): Joined {
+    if (!/^[\w.-]+$/.test(name)) throw new Error("An agent's name is letters, digits, dots, dashes and underscores");
+    const f = this.read();
+    const now = new Date().toISOString();
+    const j: Joined = { name, board, at: now, seen: now };
+    f.joined = [...(f.joined ?? []).filter((x) => !(x.board === board && x.name === name)), j];
+    this.write(f);
+    return j;
+  }
+  // The sessions joined to a board, the most recently seen first.
+  joinedTo(board: string): Joined[] {
+    return (this.read().joined ?? []).filter((j) => j.board === board).sort((a, b) => b.seen.localeCompare(a.seen));
+  }
+  // A spill call from a session Spill does not run marks the board's latest joined session as seen
+  // (at most once a minute, so calls stay cheap).
+  touch(board: string, now = new Date()): void {
+    const f = this.read();
+    const last = (f.joined ?? []).filter((j) => j.board === board).sort((a, b) => b.seen.localeCompare(a.seen))[0];
+    if (!last || now.getTime() - Date.parse(last.seen) < 60_000) return;
+    last.seen = now.toISOString();
+    this.write(f);
+  }
+  leave(name: string, board: string): void {
+    const f = this.read();
+    f.joined = (f.joined ?? []).filter((j) => !(j.board === board && j.name === name));
+    this.write(f);
   }
 
   // Connecting an agent again replaces its command; the first one connected becomes the default.

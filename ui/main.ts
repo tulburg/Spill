@@ -3307,6 +3307,15 @@ function projectMenu(): HTMLElement {
         )
       : null,
     item("Decisions log", { right: String(decisions), onclick: () => openSearch(null, "D-") }),
+    // S-73 req 2: copy the board's connect line.
+    item("Connect an agent...", {
+      right: connected() ? `${connected()!.name}, ${ago(connected()!.seen)}` : "None",
+      onclick: async () => {
+        menuOpen = false;
+        render();
+        toast((await copyConnect()) ? "Connect line copied. Paste it into any agent." : "Could not copy the connect line");
+      },
+    }),
     item("Open .spill folder", { onclick: () => (post("/api/open-folder", {}), (menuOpen = false), render()) }),
     h("div", { class: "pm-sep" }),
     item("Settings...", { right: "Cmd ,", onclick: () => openSettings() }),
@@ -3378,15 +3387,74 @@ function pickTheme(t: Theme) {
 // S-39 v2: Settings is a sidebar of sections and a content pane that scrolls on its own. Every setting
 // is one row: a label, an optional help line, and its control on the right.
 type AgentRow = { name: string; command: string[]; state?: string; error?: string };
-let agentsInfo: { agents: AgentRow[]; default: string | null; projectDefault: string | null; parallel: number } | null = null;
+type JoinedRow = { name: string; board: string; at: string; seen: string };
+let agentsInfo: { agents: AgentRow[]; default: string | null; projectDefault: string | null; parallel: number; joined?: JoinedRow[]; connectLine?: string } | null = null;
 let agentsError = "";
 const agentsTesting = new Set<string>();
 let agentDraft = { name: "", command: "" };
 async function loadAgents() {
+  const before = JSON.stringify([agentsInfo?.joined, agentsInfo?.connectLine]);
   try {
     agentsInfo = await (await fetch("/api/agents")).json();
   } catch {}
-  if (settingsOpen) render();
+  // S-73: the blank board's Connect box, the top bar and the menu show who is connected.
+  if (settingsOpen || JSON.stringify([agentsInfo?.joined, agentsInfo?.connectLine]) !== before) {
+    fabKey = "";
+    render();
+  }
+}
+
+// ---------- connect an agent (S-73) ----------
+// The board's connect line (D-88): pasted into any agent, it runs `spill agent connect` and joins.
+let connectCopied = false;
+const connected = (): JoinedRow | null => agentsInfo?.joined?.[0] ?? null;
+const recentlySeen = (j: JoinedRow) => Date.now() - Date.parse(j.seen) < 10 * 60_000;
+async function copyConnect(): Promise<boolean> {
+  const line = agentsInfo?.connectLine;
+  if (!line) return false;
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(line);
+    ok = true;
+  } catch {
+    const t = document.body.appendChild(h("textarea", { style: "position:fixed;opacity:0" }) as HTMLTextAreaElement);
+    t.value = line;
+    t.select();
+    ok = document.execCommand("copy");
+    t.remove();
+  }
+  if (ok) {
+    connectCopied = true;
+    fabKey = "";
+    render();
+  }
+  return ok;
+}
+let toastTimer = 0;
+function toast(text: string) {
+  document.querySelector(".toast")?.remove();
+  const el = document.body.appendChild(h("div", { class: "toast", role: "status" }, text));
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => el.remove(), 2600);
+}
+function connectBox(): HTMLElement {
+  const j = connected();
+  const line = agentsInfo?.connectLine ?? "";
+  const state = j ? "connected" : connectCopied ? "copied" : "none";
+  return h(
+    "div",
+    { class: "connect-box" },
+    h(
+      "div",
+      { class: "cb-head" },
+      h("i", { class: `cb-dot${j && recentlySeen(j) ? " on" : ""}` }),
+      j ? h("span", { class: "cb-who" }, h("b", {}, j.name), " connected ", h("span", { class: "cb-ago" }, ago(j.seen))) : h("span", { class: "cb-who" }, state === "copied" ? "Waiting for an agent to connect" : "No agent connected"),
+      h("span", { class: "sp" }),
+      h("button", { class: `btn${state === "none" ? " primary" : ""}${state === "copied" ? " copied" : ""}`, disabled: !line, onclick: () => void copyConnect() }, state === "copied" ? "Copied" : j ? "Copy again" : "Copy connect line"),
+    ),
+    h("div", { class: "cb-line mono" }, line || "Loading"),
+    j ? null : h("span", { class: "cb-hint" }, "Paste it into any agent that runs commands (Claude Code, Codex, OpenCode, a local agent). It learns Spill, reads your first message and drafts the board."),
+  );
 }
 async function agentAction(body: Record<string, unknown>) {
   const r = await fetch("/api/agents", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
@@ -3493,6 +3561,22 @@ function settingsPanel(): HTMLElement {
       h("div", { class: "st-row st-add" }, nameIn, cmdIn, h("button", { class: "btn primary", onclick: () => void add() }, "Add")),
       agentsError ? h("div", { class: "st-row" }, h("span", { class: "help err" }, agentsError)) : null,
     ),
+    // S-73: sessions that joined this board themselves with the connect line.
+    stGroup(
+      "Connected sessions",
+      "Agent sessions that joined this board with its connect line. Spill doesn't start them; they work the board while their session is open.",
+      ...(info?.joined?.length
+        ? info.joined.map((j) =>
+            h(
+              "div",
+              { class: "st-row st-agent" },
+              h("div", { class: "st-lbl" }, h("span", { class: "k" }, j.name), h("span", { class: "help" }, `Joined ${ago(j.at)}, last seen ${ago(j.seen)}`)),
+              h("div", { class: "v" }, h("span", { class: `st-tag${recentlySeen(j) ? " ok" : ""}` }, recentlySeen(j) ? "Active" : "Idle"), h("button", { class: "btn", onclick: () => void agentAction({ action: "leave", name: j.name }) }, "Remove")),
+            ),
+          )
+        : [h("div", { class: "st-row" }, h("span", { class: "st-faint" }, "None yet."))]),
+      h("div", { class: "st-row" }, h("div", { class: "st-lbl" }, h("span", { class: "help mono" }, info?.connectLine ?? "")), h("div", { class: "v" }, h("button", { class: "btn", onclick: async () => toast((await copyConnect()) ? "Connect line copied" : "Could not copy") }, "Copy connect line"))),
+    ),
     stGroup(
       "Builds",
       null,
@@ -3549,6 +3633,7 @@ function toolbar(needs: number): HTMLElement {
       svg(SEARCH_ICON),
       h("span", { class: "ph" }, "Search specs, questions, decisions"),
       live ? null : h("span", { class: "offline" }, "Reconnecting"),
+      connected() ? h("span", { class: `tb-agent${recentlySeen(connected()!) ? " on" : ""}`, title: `${connected()!.name} connected, last seen ${ago(connected()!.seen)}` }, h("i", {}), connected()!.name) : null,
       needs ? h("button", { class: "needs", title: "Needs you", onclick: (e: Event) => (e.stopPropagation(), openSearch("needs")) }, h("i", {}), String(needs)) : null,
       h("span", { class: "kbd" }, "Cmd K"),
     ),
@@ -3758,10 +3843,11 @@ function updateFab() {
   // S-67 req 1: a blank board shows the new message box centered, in place of the corner button.
   if (data.blank && !DESIGN_WIN) {
     wasBlank = true;
-    const key = JSON.stringify(["first", draft("").files.length, msgSending, msgError]);
+    const key = JSON.stringify(["first", draft("").files.length, msgSending, msgError, connectCopied, agentsInfo?.connectLine, connected()?.name, connected()?.seen]);
     if (key === fabKey && fabRoot.firstChild) return;
     fabKey = key;
-    fabRoot.replaceChildren(h("div", { class: "first-chat" }, messageBox("", "Describe the project, paste a README or drop in files")));
+    // S-73: under the box, the line that connects an agent, and who is connected.
+    fabRoot.replaceChildren(h("div", { class: "first-chat" }, h("h1", { class: "fc-title" }, "What are we building?"), messageBox("", "Describe the project, paste a README or drop in files"), connectBox()));
     return;
   }
   // S-67 req 3: once sent, the first message shows as the first thread by the corner button until a card appears.
@@ -4065,7 +4151,9 @@ async function load() {
   else render();
   // S-68 req 14: a reply lands on the open discussion as soon as the board changes.
   if (discussId) void fetchDiscussion(discussId);
+  void loadAgents();
 }
+setInterval(() => void loadAgents(), 30_000);
 
 
 // ---------- updates (S-69) ----------
@@ -4377,8 +4465,8 @@ async function sendDiscussion(c: Card) {
   discussText = "";
   ed?.setMarkdown("");
   discussFiles = [];
-  // S-33: on a done spec what you write asks for an update.
-  const e = await post(`/api/cards/${c.id}/${c.status === "done" ? "update" : "comment"}`, { text, files: files.map((f) => ({ name: f.name, data: f.data })) });
+  // S-68 req 19: the discussion is chat on any spec, done included; an update is asked for in the sheet (S-33).
+  const e = await post(`/api/cards/${c.id}/comment`, { text, files: files.map((f) => ({ name: f.name, data: f.data })) });
   if (e) {
     discussText = text;
     discussEditor?.setMarkdown(text);
@@ -4412,7 +4500,7 @@ function updateDiscussion(force = false) {
   const ed = discussComposer(c);
   const input = ed.element;
   const hadFocus = !!document.activeElement && input.contains(document.activeElement);
-  input.dataset.placeholder = c.status === "done" ? `How should ${c.id} be updated?` : `Discuss ${c.id} with ${c.agent ?? "Claude"}`;
+  input.dataset.placeholder = `Discuss ${c.id} with ${c.agent ?? "Claude"}`;
   const picker = h("input", { type: "file", multiple: "", style: "display:none" }) as HTMLInputElement;
   picker.onchange = () => picker.files && addDiscussFiles(picker.files);
   const chips = discussFiles.length

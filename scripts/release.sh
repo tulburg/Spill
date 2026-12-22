@@ -17,7 +17,7 @@ scripts/build-app.sh
 cp dist/Spill.zip "dist/Spill-$V.zip"
 
 git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock "$NOTES"
-git commit -m "Release v$V" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+git commit -m "Release v$V" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 git tag "v$V"
 git push origin HEAD "v$V"
 gh release create "v$V" "dist/Spill-$V.zip" --title "Spill $V" --notes-file "$NOTES"
