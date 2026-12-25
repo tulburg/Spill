@@ -112,6 +112,8 @@ fn touch_recent(root: &Path, name: &str) {
 // window opens, is closed by hand, or comes to the front; never on quit, so Quit keeps the list
 // and closing the last window by hand leaves it empty (S-36 reqs 8-9).
 fn write_session(app: &AppHandle, closing: Option<&str>) {
+    // Asked for before taking the lock, so the two are never held together.
+    let shown = app.webview_windows();
     let state = app.state::<AppState>();
     let w = state.0.lock().unwrap();
     // A design window in front counts as its project's window.
@@ -119,7 +121,7 @@ fn write_session(app: &AppHandle, closing: Option<&str>) {
     let text: String = w
         .open
         .iter()
-        .filter(|p| Some(p.label.as_str()) != closing && app.get_webview_window(&p.label).is_some())
+        .filter(|p| Some(p.label.as_str()) != closing && shown.contains_key(&p.label))
         .map(|p| format!("{}\t{}\n", u8::from(front.as_deref() == Some(p.label.as_str())), p.root.display()))
         .collect();
     drop(w);
@@ -170,10 +172,11 @@ fn restore(app: &AppHandle, asked: Option<PathBuf>) {
     let Some(front) = asked_root.or(saved_front) else { return };
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(20) {
+        let shown = app.webview_windows();
         let pending = {
             let state = app.state::<AppState>();
             let w = state.0.lock().unwrap();
-            w.open.iter().any(|p| app.get_webview_window(&p.label).is_none())
+            w.open.iter().any(|p| !shown.contains_key(&p.label))
         };
         if !pending {
             break;
@@ -411,7 +414,13 @@ fn open_project(app: &AppHandle, dir: &Path) {
         return;
     }
 
-    let board = Board::new(root.clone());
+    let main = app.clone();
+    let board = Board::new(
+        root.clone(),
+        Arc::new(move |job| {
+            let _ = main.run_on_main_thread(job);
+        }),
+    );
     let label = {
         let mut w = state.0.lock().unwrap();
         w.next += 1;
@@ -487,9 +496,10 @@ fn close_project(app: &AppHandle, label: &str) {
     let state = app.state::<AppState>();
     let mut w = state.0.lock().unwrap();
     let mut designs = Vec::new();
+    let mut board = None;
     if let Some(i) = w.open.iter().position(|p| p.label == label) {
         let p = w.open.remove(i);
-        p.board.stop();
+        board = Some(p.board);
         designs = w.designs.iter().filter(|d| d.project == label).map(|d| d.label.clone()).collect();
     }
     w.designs.retain(|d| d.label != label && d.project != label);
@@ -497,6 +507,9 @@ fn close_project(app: &AppHandle, label: &str) {
         w.focused = None;
     }
     drop(w);
+    if let Some(b) = board {
+        b.stop();
+    }
     for d in designs {
         if let Some(win) = app.get_webview_window(&d) {
             let _ = win.close();
@@ -711,12 +724,28 @@ fn listen(app: AppHandle) {
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut line = String::new();
+            // A caller that says nothing must not hold up the ones after it.
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             if BufReader::new(&stream).read_line(&mut line).is_err() {
                 continue;
             }
             let parts: Vec<String> = line.trim_end_matches(['\r', '\n']).split('\t').map(String::from).collect();
             let arg = |i: usize| parts.get(i).cloned().unwrap_or_default();
             match parts.first().map(String::as_str) {
+                // Another launch asks whether this app is alive: only the main thread can say so.
+                Some("ping") => {
+                    let (app, stream) = (app.clone(), stream);
+                    thread::spawn(move || {
+                        let handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            let _ = (&stream).write_all(b"ok\n");
+                            let front = handle.state::<AppState>().0.lock().unwrap().focused.clone();
+                            if let Some(l) = front {
+                                focus_window(&handle, &l);
+                            }
+                        });
+                    });
+                }
                 Some("open") => {
                     let dir = PathBuf::from(if arg(1).is_empty() { ".".into() } else { arg(1) });
                     let _ = (&stream).write_all(b"ok\n");
@@ -762,7 +791,16 @@ fn main() {
     // app and quits.
     let asked = std::env::var("SPILL_OPEN").ok().map(PathBuf::from);
     if let Ok(mut s) = UnixStream::connect(socket_path()) {
-        let Some(dir) = &asked else { return };
+        let Some(dir) = &asked else {
+            // Nothing to hand over: bring the running app forward, or say why nothing opens.
+            let _ = s.set_read_timeout(Some(Duration::from_secs(4)));
+            let mut answer = String::new();
+            let alive = s.write_all(b"ping\n").is_ok() && BufReader::new(&s).read_line(&mut answer).is_ok() && answer.starts_with("ok");
+            if !alive {
+                alert("Another copy of Spill is open and isn't answering", "Force quit it (Cmd+Option+Esc), then open Spill again. Your boards are saved.");
+            }
+            return;
+        };
         if s.write_all(format!("open\t{}\t\n", dir.display()).as_bytes()).is_ok() {
             return;
         }

@@ -12,12 +12,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::http::{Request, Response};
 use tauri::UriSchemeResponder;
 
+// Runs a job on the app's main thread without waiting for it.
+pub type OnMain = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+
+// A board that says nothing for this long, though asked, is stuck and gets restarted. (Instant does not
+// run while the Mac sleeps.)
+const SILENT: Duration = Duration::from_secs(30);
+
 pub struct Board {
+    on_main: OnMain,
     pub root: PathBuf,
     child: Mutex<Option<Child>>,
     // Lines for the board's stdin; a thread of their own writes them, so a full pipe never holds up
@@ -72,16 +80,19 @@ pub fn b64_decode(s: &str) -> Vec<u8> {
     out
 }
 
-fn reply(r: UriSchemeResponder, status: u16, kind: &str, body: Vec<u8>) {
-    let res = Response::builder().status(status).header("content-type", kind).header("cache-control", "no-store").body(body);
-    if let Ok(res) = res {
-        r.respond(res);
-    }
+// Every request gets an answer, or its page would wait forever: a status or type that can't be sent
+// becomes a plain 500.
+fn response(status: u16, kind: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+    Response::builder().status(status).header("content-type", kind).header("cache-control", "no-store").body(body).unwrap_or_else(|_| {
+        let mut r = Response::new(b"The board sent an answer that can't be shown".to_vec());
+        *r.status_mut() = tauri::http::StatusCode::INTERNAL_SERVER_ERROR;
+        r
+    })
 }
 
 impl Board {
-    pub fn new(root: PathBuf) -> Arc<Board> {
-        Arc::new(Board { root, child: Mutex::new(None), stdin: Mutex::new(None), pending: Mutex::new(HashMap::new()), next: AtomicU64::new(1), closed: AtomicBool::new(false) })
+    pub fn new(root: PathBuf, on_main: OnMain) -> Arc<Board> {
+        Arc::new(Board { on_main, root, child: Mutex::new(None), stdin: Mutex::new(None), pending: Mutex::new(HashMap::new()), next: AtomicU64::new(1), closed: AtomicBool::new(false) })
     }
 
     // Start the process and a thread that reads its answers and events. `on` gets every event;
@@ -110,7 +121,11 @@ impl Board {
             }
         });
         *self.stdin.lock().unwrap() = Some(tx);
+        let pid = child.id();
         *self.child.lock().unwrap() = Some(child);
+        // When the process last said anything; None once it is gone.
+        let heard = Arc::new(Mutex::new(Some(Instant::now())));
+        self.watch(pid, heard.clone(), on.clone());
         let board = self.clone();
         let on2 = on.clone();
         if let Some(err) = err {
@@ -127,7 +142,7 @@ impl Board {
                 line.clear();
                 match lines.read_line(&mut line) {
                     Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                    Ok(_) => *heard.lock().unwrap() = Some(Instant::now()),
                 }
                 let mut parts = line.trim_end_matches(['\r', '\n']).splitn(4, '\t');
                 let head = parts.next().unwrap_or("");
@@ -144,15 +159,18 @@ impl Board {
                 let kind = parts.next().unwrap_or("").to_string();
                 let body = b64_decode(parts.next().unwrap_or(""));
                 if let Some(r) = board.take(id) {
-                    reply(r, status, &kind, body);
+                    board.reply(r, status, &kind, body);
                 }
             }
+            *heard.lock().unwrap() = None;
             // The process is gone: fail what it never answered, then start it again.
-            let status = board.child.lock().unwrap().take().map(|mut c| c.wait().map(|s| s.to_string()).unwrap_or_default()).unwrap_or_default();
+            // Taken out first: the lock must not be held while waiting for the process to end.
+            let child = board.child.lock().unwrap().take();
+            let status = child.map(|mut c| c.wait().map(|s| s.to_string()).unwrap_or_default()).unwrap_or_default();
             *board.stdin.lock().unwrap() = None;
             let left: Vec<_> = board.pending.lock().unwrap().drain().map(|(_, r)| r).collect();
             for r in left {
-                reply(r, 503, "text/plain", b"The board is restarting".to_vec());
+                board.reply(r, 503, "text/plain", b"The board is restarting".to_vec());
             }
             if board.closed.load(Ordering::SeqCst) {
                 return;
@@ -161,7 +179,13 @@ impl Board {
             thread::sleep(Duration::from_millis(500));
             while !board.closed.load(Ordering::SeqCst) {
                 match board.start(cmd.clone(), on.clone()) {
-                    Ok(()) => return,
+                    Ok(()) => {
+                        // Closed while it was starting: don't leave the new process behind.
+                        if board.closed.load(Ordering::SeqCst) {
+                            board.stop();
+                        }
+                        return;
+                    }
                     Err(e) => on(Event::Down(format!("could not start the board again: {e}"))),
                 }
                 thread::sleep(Duration::from_secs(2));
@@ -170,9 +194,35 @@ impl Board {
         Ok(())
     }
 
-    // Take a waiting request off the list. The lock is released before the caller replies: a reply waits
-    // for the main thread, and the main thread takes this lock to send the next request, so replying
-    // while holding it freezes the app.
+    // A stuck board would leave its windows waiting forever. Ask it for a sign of life (any line gets
+    // an answer, with id 0) and end it when it stays silent; the reader thread then starts it again.
+    fn watch(self: &Arc<Board>, pid: u32, heard: Arc<Mutex<Option<Instant>>>, on: Arc<dyn Fn(Event) + Send + Sync>) {
+        let board = Arc::downgrade(self);
+        thread::spawn(move || loop {
+            thread::sleep(SILENT / 3);
+            let Some(last) = *heard.lock().unwrap() else { return };
+            let Some(board) = board.upgrade() else { return };
+            if last.elapsed() > SILENT {
+                on(Event::Log(format!("the board said nothing for {} seconds; restarting it", last.elapsed().as_secs())));
+                if let Some(c) = board.child.lock().unwrap().as_mut().filter(|c| c.id() == pid) {
+                    let _ = c.kill();
+                }
+                return;
+            }
+            if let Some(s) = board.stdin.lock().unwrap().as_ref() {
+                let _ = s.send("ping\n".into());
+            };
+        });
+    }
+
+    // Answer a request on the main thread. WebKit makes any other thread wait for the main one here,
+    // and a thread that waits for the main thread while the main thread waits for it freezes the app.
+    fn reply(&self, r: UriSchemeResponder, status: u16, kind: &str, body: Vec<u8>) {
+        let res = response(status, kind, body);
+        (self.on_main)(Box::new(move || r.respond(res)));
+    }
+
+    // Take a waiting request off the list, releasing the lock before the caller replies.
     fn take(&self, id: u64) -> Option<UriSchemeResponder> {
         self.pending.lock().unwrap().remove(&id)
     }
@@ -186,7 +236,7 @@ impl Board {
         let sent = self.stdin.lock().unwrap().as_ref().is_some_and(|s| s.send(line).is_ok());
         if !sent {
             if let Some(r) = self.take(id) {
-                reply(r, 503, "text/plain", b"The board is restarting".to_vec());
+                self.reply(r, 503, "text/plain", b"The board is restarting".to_vec());
             }
         }
     }
@@ -194,9 +244,11 @@ impl Board {
     pub fn stop(&self) {
         self.closed.store(true, Ordering::SeqCst);
         *self.stdin.lock().unwrap() = None;
-        if let Some(mut c) = self.child.lock().unwrap().take() {
+        // Windows close on the main thread, so a slow exit is waited for on another one.
+        let child = self.child.lock().unwrap().take();
+        if let Some(mut c) = child {
             let _ = c.kill();
-            let _ = c.wait();
+            thread::spawn(move || c.wait());
         }
     }
 }
@@ -204,6 +256,12 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_bad_answer_is_still_an_answer() {
+        assert_eq!(response(200, "text/html", vec![]).status(), 200);
+        assert_eq!(response(200, "bad\u{1}type", vec![]).status(), 500);
+        assert_eq!(response(0, "text/html", vec![]).status(), 500);
+    }
     #[test]
     fn base64_round_trips() {
         for s in ["", "a", "ab", "abc", "abcd", "hello world\n\t{\"x\":1}"] {

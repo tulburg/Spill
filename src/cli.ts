@@ -49,9 +49,10 @@ const USAGE = `spill: the spec board, from the terminal
 const TAURI_DIR = join(import.meta.dir, "..", "src-tauri");
 
 // macOS shows an app's icon (Dock, app switcher) only for a bundle, so run the built binary from a
-// minimal Spill.app beside it, refreshed whenever the binary or the icon changes.
+// minimal Spill Dev.app beside it, refreshed whenever the binary or the icon changes.
 function appBundle(built: string): string {
-  const app = join(dirname(built), "Spill.app", "Contents");
+  // Its own name and id, so Spotlight and macOS never open it in place of the installed Spill.
+  const app = join(dirname(built), "Spill Dev.app", "Contents");
   const exe = join(app, "MacOS", "Spill");
   const icon = join(TAURI_DIR, "icons", "icon.icns");
   const stale = (src: string, dst: string) => !existsSync(dst) || statSync(src).mtimeMs > statSync(dst).mtimeMs;
@@ -60,7 +61,7 @@ function appBundle(built: string): string {
   mkdirSync(join(app, "Resources"), { recursive: true });
   copyFileSync(built, exe);
   copyFileSync(icon, join(app, "Resources", "icon.icns"));
-  const keys: Record<string, string> = { CFBundleExecutable: "Spill", CFBundleIdentifier: "co.rhjacobs.spill", CFBundleName: "Spill", CFBundleDisplayName: "Spill", CFBundleIconFile: "icon", CFBundlePackageType: "APPL", NSHighResolutionCapable: "true" };
+  const keys: Record<string, string> = { CFBundleExecutable: "Spill", CFBundleIdentifier: "co.rhjacobs.spill.dev", CFBundleName: "Spill Dev", CFBundleDisplayName: "Spill Dev", CFBundleIconFile: "icon", CFBundlePackageType: "APPL", NSHighResolutionCapable: "true" };
   const body = Object.entries(keys).map(([k, v]) => (v === "true" ? `  <key>${k}</key><true/>` : `  <key>${k}</key><string>${v}</string>`)).join("\n");
   writeFileSync(join(app, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n${body}\n</dict>\n</plist>\n`);
   return exe;
@@ -68,6 +69,8 @@ function appBundle(built: string): string {
 
 // S-36 (D-22): one Spill app holds every project window and runs each board itself (S-71: over a
 // pipe, no port). Hand this project to the running app, or start the app with it.
+// From source it starts the installed Spill; SPILL_DEV=1, or no installed Spill, builds and runs the
+// one in src-tauri, always fresh, so an old build is never opened.
 // With detach the app starts on its own, and the command returns (spill setup).
 async function openApp(store: Store, detach = false): Promise<void> {
   const root = dirname(store.dir);
@@ -77,6 +80,11 @@ async function openApp(store: Store, detach = false): Promise<void> {
     s.on("connect", () => s.write(`open\t${root}\t\n`));
     s.on("data", () => (s.end(), done(true)));
     s.on("error", () => done(false));
+    s.setTimeout(5000, () => {
+      s.destroy();
+      console.error("Spill is open but isn't answering. Force quit it (Cmd+Option+Esc), then try again.");
+      process.exit(1);
+    });
   });
   if (handed) return console.log(`Opened ${name} in the running Spill app`);
   let cmd: string[];
@@ -87,13 +95,18 @@ async function openApp(store: Store, detach = false): Promise<void> {
     if (!existsSync(app)) throw new Error(`the Spill app was not found beside this spill (${app}); run the spill inside Spill.app`);
     cmd = [app];
   } else {
-    const built = join(TAURI_DIR, "target", "debug", "Spill");
-    cmd = existsSync(built) ? [appBundle(built)] : ["cargo", "run", "--quiet", "--manifest-path", join(TAURI_DIR, "Cargo.toml")];
-    env = { ...env, SPILL_BUN: process.execPath, SPILL_CLI: join(import.meta.dir, "cli.ts") };
+    const installed = [join(homedir(), "Applications"), "/Applications"].map((d) => join(d, "Spill.app", "Contents", "MacOS", "Spill")).find((p) => existsSync(p));
+    if (installed && !process.env.SPILL_DEV) cmd = [installed];
+    else {
+      if (!Bun.which("cargo")) throw new Error("Spill is not installed, and building it from source needs cargo");
+      const r = Bun.spawnSync(["cargo", "build", "--quiet", "--manifest-path", join(TAURI_DIR, "Cargo.toml")], { stdout: "inherit", stderr: "inherit" });
+      if (!r.success) throw new Error("The Spill app did not build");
+      cmd = [appBundle(join(TAURI_DIR, "target", "debug", "Spill"))];
+    }
+    if (cmd[0] !== installed) env = { ...env, SPILL_BUN: process.execPath, SPILL_CLI: join(import.meta.dir, "cli.ts") };
   }
   console.log(`Opening ${name} in Spill`);
   if (detach) {
-    if (cmd[0] === "cargo" && !Bun.which("cargo")) throw new Error("the Spill app is not built and cargo is not installed");
     return void spawn(cmd[0], cmd.slice(1), { env, detached: true, stdio: "ignore" }).unref();
   }
   const child = Bun.spawn(cmd, { env, stdout: "inherit", stderr: "inherit" });
