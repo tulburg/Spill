@@ -69,7 +69,7 @@ Questions show their options right on the card. Pick one (or several for multi-c
 
 ### Designs
 
-UI specs own their designs. The agent draws artboards with the `spill_design_*` tools, and they render in the spec's Overview and in a larger canvas with zoom, pan and keyboard stepping. Designs render in a shadow root with scripts stripped, so they cannot affect Spill or run code.
+UI specs own their designs. The agent draws artboards with Spill's design functions, and they render in the spec's Overview and in a larger canvas with zoom, pan and keyboard stepping. Designs render in a shadow root with scripts stripped, so they cannot affect Spill or run code.
 
 - **Review in place.** Shift+click an artboard (or press C for the comment tool) to pin a note to a spot, or comment on the whole design. The agent reads the feedback, replies on each note and resolves it once it has acted.
 - **Design sign-off.** The agent asks one design question per spec, blocking it. Its options are the variants (or "Approve this design") plus "Needs changes"; picking one settles the spec and marks the variant chosen.
@@ -82,25 +82,25 @@ UI specs own their designs. The agent draws artboards with the `spill_design_*` 
 
 ### Desktop app
 
-`spill app` opens the board in a native window (Tauri). One app process holds every project window; File > Open Recent and Open Project open other boards, and the Window menu lists the open ones. On macOS, a notification tells you when the agent adds specs while Spill is in the background.
+`spill app` opens the board in a native window (Tauri). One app process holds every project window; File > Open Recent and Open Project open other boards, and the Window menu lists the open ones. On macOS, a notification tells you when the agent adds specs while Spill is in the background. Click it to open the spec. macOS asks once whether Spill may send them, so keep the app in a normal folder such as Applications: it refuses apps in temporary folders.
 
 ## Connecting an agent
 
-Agents reach the board through one command, `spill call`, run from the project's folder. There is nothing to configure and no server to run: any agent with a shell can use it.
+Agents work the board with short scripts, run through one command from the project's folder. There is nothing to configure and no server to run: any agent with a shell can use it.
 
-```
-spill help tools                               the tools, one line each
-spill help spill_checks                        what one tool takes
-spill call spill_inbox
-spill call spill_set_status --id S-3 --status active
-spill call spill_batch @calls.json             long or nested arguments as one JSON object in a file
+```ts
+// .spill/script.ts, then: spill code
+const open = spill.board({ kind: "question", status: "open" });
+for (const q of open) print(q.id, q.title);
 ```
 
-Arguments are flags named after the tool's arguments; lists take commas, objects take JSON. A failed call prints the reason on stderr and exits non-zero. Design screenshots are saved as PNG files and the path is printed.
+A script is JavaScript or TypeScript. It calls the functions on `spill`, filters and combines what they return, and prints only what the agent needs to read, so a chain of calls is one command. `spill help` lists the functions and `spill help NAME` explains one, with an example that runs. The agent writes each script to `.spill/script.ts` and runs `spill code`, so the command never changes; the file is removed once it has run. `spill code FILE` and a script on stdin work too.
 
-So the agent does not ask before every call, allow the command once: in Claude Code add `Bash(spill:*)` to `permissions.allow` in the project's `.claude/settings.json`; in Codex CLI and Gemini CLI allow `spill` in their shell approval settings.
+A script reaches only the board: it runs in macOS's own JavaScript engine with no files, network, imports or other programs, and there is no function to build, reject or answer for you. It stops after 30 seconds, and output past 20,000 characters is cut. A function that fails changes nothing; a script that fails exits non-zero, says the line, and lists what it had already done.
 
-A cloud agent working in its own copy of the repo can run `spill call` there; its changes reach your board when you pull them.
+So there is nothing to approve in a script. When an agent connects, Spill tells it to check that its tool lets it run `spill code` and write `.spill/script.ts` without asking, with the exact rule for Claude Code, Codex and OpenCode. If the tool asks you once, pick "always allow". Spill never changes an agent's settings itself.
+
+A cloud agent works in its own copy of the repo on a Mac with Spill installed; its changes reach your board when you pull them.
 
 ### Telling the agent how to work
 
@@ -110,7 +110,7 @@ Copy [`.spill/SPILL.md`](.spill/SPILL.md) into the project's `.spill/` folder an
 
 - macOS. The installed app needs nothing else; building it from source needs [Bun](https://bun.sh) 1.3 or later and Rust with Cargo (Tauri 2).
 - The board opens only in the app; nothing listens on a port (S-71).
-- For design screenshots (`spill_design_screenshot`): macOS with `swiftc` (Xcode command line tools). The renderer is compiled on first use into `~/.spill/bin`.
+- For design screenshots (`spill.design.screenshot`): macOS with `swiftc` (Xcode command line tools). The renderer is compiled on first use into `~/.spill/bin`.
 
 ## Setup
 
@@ -131,12 +131,24 @@ Or run from a clone, with bun: `git clone https://github.com/tulburg/Spill.git`,
 3. Under the chat box, press **Copy connect line** and paste the line into any agent session that runs commands (Claude Code, Codex, OpenCode, a local agent). It reads:
 
    ```
-   Connect to my Spill board: run `spill agent connect ~/Developer/Harborlight` and follow what it prints.
+   Connect to my Spill board: run `spill agent connect ~/Developer/Harborlight --name NAME`, with your real name as NAME (the agent or model you are, never a made-up one), and follow what it prints.
    ```
 
    The agent runs it, joins the board, gets the instructions, the board and your first message in one reply, and drafts the board. You don't go back to the agent: everything after that happens on the board. When `spill` is not on your PATH, the line names the app's own copy, so nothing has to be installed first.
 
-The board shows the connected agent and when it was last seen (the top bar, and Settings > Agents). **Connect an agent...** in the project menu copies the line again. A session that joined this way sees the board when it calls `spill_inbox`; to have Spill start an agent on each action instead, add it in Settings > Agents or with `spill agent add`.
+Agents go by their real names, so you know which one did what. Spill recognizes Claude Code, Codex, OpenCode and Gemini CLI and names them itself; any other agent gives the model or product it is, such as Qwen. The same agent can be on several boards, and a second session of it on one board gets a number (Claude Code 2). No agent can act as another session. Each picks its own color and has its own inbox: its scripts run as `spill code --as NAME`.
+
+As it connects, the agent also picks how Spill wakes it when you build, answer or message:
+
+- **Claude session**: Spill sends a Claude desktop session a message, through a short headless Claude run.
+- **Wake command**: a command of the agent's own, which gets the message in `$SPILL_MESSAGE` and exits 0 once it has it. It can start a closed app.
+- **Started by Spill**: Spill runs the agent's command with each piece of work.
+- **Listener**: the agent keeps `spill wait` running in the background.
+- **None**: it sees the board when it looks.
+
+A command an agent gives runs only after you press **Allow** on the board; a changed one asks again. Then Spill sends one test message, and the agent counts as connected once it has answered. If an agent later misses your messages (tried again after 30 seconds, 2 minutes and 10 minutes), the board says so, with **Try again**.
+
+The top bar shows the agents on the board. **Connect an agent...** in the project menu copies the line again.
 
 ### Setting up from the terminal
 
@@ -146,10 +158,10 @@ The board shows the connected agent and when it was last seen (the top bar, and 
 spill setup
 ```
 
-It creates the `.spill/` folder (`config.json` and `SPILL.md`), points `CLAUDE.md` (or `AGENTS.md`) at the rules (removing an old `spill` entry from `.mcp.json` if an earlier setup wrote one), and opens the board in the app. It never overwrites what is already there, so it is safe to run again.
+It creates the `.spill/` folder (`config.json` and `SPILL.md`), points `CLAUDE.md` (or `AGENTS.md`) at the rules (removing an old `spill` entry from `.mcp.json` if an earlier setup wrote one), and opens the board in the app. In a project set up by an older Spill it brings `SPILL.md` and the pointer up to date, with a backup in `~/.spill/backups`. A `SPILL.md` you edited is kept, so it is safe to run again.
 
-- **Agents: run `spill setup`; do not write these files by hand.** Then work through `spill call` (`spill help tools` lists the tools).
-- To have Spill hand the agent your actions as they happen, connect it with `spill agent add` (S-74, S-75); the app's board process, or `spill run`, then starts it on each Build, answer or message. A session Spill did not start sees the board only when it calls `spill_inbox`.
+- **Agents: run `spill setup --as NAME`; do not write these files by hand.** It connects you to the board too, and makes you the project's default agent when it has none. Then work through `spill code` (`spill help` lists the functions).
+- To have Spill hand the agent your actions as they happen, connect it with `spill agent add` (S-74, S-75); the app's board process, or `spill run`, then starts it on each Build, answer or message. A session Spill did not start sees the board only when it calls `spill.inbox`.
 
 ## Usage
 
@@ -167,8 +179,8 @@ Every board action also works from the terminal:
 
 ```
 spill setup                     give this project a board and open it
-spill call TOOL [--flag value]  run a Spill tool as the agent (@file or - for JSON arguments)
-spill help [TOOL]               the commands; with TOOL, that tool's flags (spill help tools lists them)
+spill code [FILE]               run an agent's script on the board, from .spill/script.ts, FILE or stdin
+spill help [NAME]               the functions a script can call, and the commands; with NAME, one in full
 spill board                     list every card
 spill show ID                   one card in full
 spill build S-n                 approve a spec and queue it for the agent to build
@@ -189,35 +201,42 @@ spill agent add NAME [--stdin | --session] -- COMMAND...   connect an agent: the
                                 or (--session) it stays open and takes stream-json messages
                                 (use --stdin when the command ends in a flag that takes several values,
                                 such as claude's --allowedTools, or the prompt is read as one of them)
-spill agent test NAME           run it once and report whether it is available
+spill agent connect [PATH] [--name NAME] [--accent COLOR] [--as NAME]   join this session to a board;
+                                NAME is your real name (the model or product you are); Claude Code, Codex,
+                                OpenCode and Gemini CLI are recognized and need none; --as says which
+                                connected agent you are, to come back or to change your color
+spill agent wake NAME --session | --command COMMAND... | --start COMMAND... | --listen | --none
+                                how Spill wakes a connected agent; the agent picks it
+spill agent ready CODE --as NAME   answer Spill's test message
+spill wait --as NAME            wait for the user's next action, print it and exit (for --listen)
+spill agent test NAME           run it once, or wake it once, and report whether it answers
 spill agent remove NAME         disconnect it (its cards stay)
 spill agent default NAME [--project]   the default agent, app-wide or for this project
 ```
 
-## Agent tools
+## Agent functions
 
-Run with `spill call TOOL`; `spill help TOOL` gives each one's flags.
+What a script can call. `spill help` prints them with their arguments.
 
-
-| Tool | What it does |
-|------|--------------|
-| `spill_inbox` | What you changed since the agent last looked: Build presses, rejections, reverts, answers, comments, messages, design feedback. |
-| `spill_board`, `spill_get` | Read the whole board, or one card in full. |
-| `spill_section` | Create a section. |
-| `spill_draft_spec`, `spill_update` | Draft a spec; edit a card's title, body or section. |
-| `spill_ask`, `spill_record` | Ask a question (optionally blocking specs); record a decision. |
-| `spill_set_status` | Move a card (never to approved, queued or rejected). |
-| `spill_progress` | Report build steps; the card's progress bar fills as they are done. |
-| `spill_comment`, `spill_reply` | Comment on a card; answer a board-level message. |
-| `spill_link`, `spill_unlink` | Link cards: blocks, answers, depends_on, follows. |
-| `spill_focus` | Set the spotlight: what is discussed now and what is next. |
-| `spill_checks`, `spill_files` | Record acceptance check results and the files a spec touched. |
-| `spill_rejections`, `spill_propose_replace`, `spill_propose_delete` | Work the rejection queue; propose replacing or deleting a card. |
-| `spill_logs` | Read the diagnostic log when a flow breaks. |
-| `spill_batch` | Run several Spill calls in one turn. |
-| `spill_design_list`, `spill_design_create_artboard`, `spill_design_write_html`, `spill_design_read`, `spill_design_update_styles`, `spill_design_duplicate`, `spill_design_delete` | Draw and edit a spec's designs. |
-| `spill_design_screenshot` | Render an artboard or node to PNG with WebKit. |
-| `spill_design_feedback`, `spill_design_reply` | Read the review of a spec's designs; reply to pins and comments. |
+| Function | What it does |
+|----------|--------------|
+| `spill.inbox` | What you changed since the agent last looked: Build presses, rejections, reverts, answers, comments, messages, design feedback. |
+| `spill.board`, `spill.get` | Read the whole board, or one card in full. |
+| `spill.section` | Create a section. |
+| `spill.draftSpec`, `spill.update` | Draft a spec; edit a card's title, body or section. |
+| `spill.ask`, `spill.record` | Ask a question (optionally blocking specs); record a decision. |
+| `spill.setStatus` | Move a card (never to approved, queued or rejected). |
+| `spill.progress` | Report build steps; the card's progress bar fills as they are done. |
+| `spill.comment`, `spill.reply` | Comment on a card; answer a board-level message. |
+| `spill.link`, `spill.unlink` | Link cards: blocks, answers, depends_on, follows. |
+| `spill.focus` | Set the spotlight: what is discussed now and what is next. |
+| `spill.checks`, `spill.files` | Record acceptance check results and the files a spec touched. |
+| `spill.rejections`, `spill.proposeReplace`, `spill.proposeDelete`, `spill.delete` | Work the rejection queue; propose replacing or deleting a card; delete a draft. |
+| `spill.agents`, `spill.assign`, `spill.task`, `spill.taskDone` | Work with other agents on the board. |
+| `spill.logs` | Read the diagnostic log when a flow breaks. |
+| `spill.design.list`, `spill.design.createArtboard`, `spill.design.writeHtml`, `spill.design.read`, `spill.design.updateStyles`, `spill.design.duplicate`, `spill.design.delete` | Draw and edit a spec's designs. |
+| `spill.design.screenshot` | Render an artboard or node to PNG with WebKit. |
+| `spill.design.feedback`, `spill.design.reply` | Read the review of a spec's designs; reply to pins and comments. |
 
 ## Board files
 

@@ -1,4 +1,4 @@
-// S-44: spill_design_screenshot. Renders with headless WebKit (src/render.swift), compiled once
+// S-44: spill.design.screenshot. Renders with headless WebKit (src/render.swift), compiled once
 // into ~/.spill/bin and rebuilt when the source changes.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";

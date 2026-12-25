@@ -1,6 +1,6 @@
 // S-54: a diagnostic log per project, for flows that break. It lives under ~/.spill/logs (never in
 // .spill/, so it is never committed): one JSON line per failure, from the board server, the board
-// page, the agent's spill calls or the desktop app. The app computes the same file name (src-tauri main.rs).
+// page, the agent's scripts or the desktop app. The app computes the same file name (src-tauri main.rs).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";

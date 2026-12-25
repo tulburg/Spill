@@ -26,6 +26,8 @@ interface Task {
 }
 interface BoardData {
   project: string;
+  names?: Record<string, { color: string; was?: string[]; here?: true; how?: string; ask?: string; link?: { state: string; step?: string; error?: string; sent?: string; answered?: string; missed?: number; tries?: number } }>; // S-74: agents by name; S-75: how each here is woken
+  primary?: string | null;
   agents?: AgentStatus[];
   tasks?: Task[];
   cards: Card[];
@@ -104,7 +106,7 @@ const SPEC_STATUS_LABEL: Record<string, string> = {
   discussing: "Needs your Build",
   approved: "Approved",
   queued: "Queued",
-  active: "Claude building",
+  active: "Building",
   rejected: "Rejected",
   done: "Done",
   replaced: "Replaced",
@@ -114,6 +116,26 @@ const SPEC_STATUS_LABEL: Record<string, string> = {
 
 let data: BoardData = { project: "", cards: [], focus: null, rejections: [], events: [], checks: {} };
 const byId = new Map<string, Card>();
+
+// ---------- agents' names and colors (S-74) ----------
+// The name an agent goes by now: one it had before, or another case of it, reads as its own.
+function named(name?: string | null): string {
+  if (!name) return "Agent";
+  const all = data.names ?? {};
+  if (all[name]) return name;
+  const n = name.toLowerCase();
+  return Object.keys(all).find((k) => k.toLowerCase() === n || all[k].was?.some((w) => w.toLowerCase() === n)) ?? name;
+}
+// The dot beside a name is always that agent's color; one Spill doesn't know is gray.
+function agentDot(name?: string | null, cls = "adot"): HTMLElement {
+  const color = data.names?.[named(name)]?.color;
+  return h("i", { class: cls, ...(color ? { style: `background:${color}` } : {}) });
+}
+const actorName = (e: { actor: string; agent?: string }) => (e.actor === "user" ? "You" : e.actor === "auto" ? "Spill" : named(e.agent));
+const actorDot = (e: { actor: string; agent?: string }) => (e.actor === "claude" ? agentDot(e.agent, "who") : h("i", { class: `who ${e.actor}` }));
+// Who works on a card: the agent it was given to, the last one that touched it, or the primary one.
+const workerOf = (c?: Card): string | undefined => c?.agent ?? (c && data.events.findLast((e) => e.card === c.id && e.actor === "claude" && e.agent)?.agent) ?? data.primary ?? undefined;
+const worker = (c?: Card) => (workerOf(c) ? named(workerOf(c)) : "the agent");
 
 const num = (id: string) => Number(id.split("-")[1]);
 const linksOf = (c: Card, type: string) => c.links.filter((l) => l.type === type).map((l) => l.target);
@@ -162,6 +184,15 @@ function options(c: Card): { letter: string; text: string }[] {
   return [...c.body.matchAll(/^\s*-\s*([A-Z])\.\s+(.+)$/gm)].map((m) => ({ letter: m[1], text: m[2] }));
 }
 
+// A question's options are drawn as buttons, so they leave its text; its other lists stay.
+function withoutOptions(el: HTMLElement): HTMLElement {
+  el.querySelectorAll("ul").forEach((u) => {
+    u.querySelectorAll("li").forEach((li) => /^[A-Z]\.\s/.test(li.textContent ?? "") && li.remove());
+    if (!u.children.length) u.remove();
+  });
+  return el;
+}
+
 function requirementsCount(c: Card): number {
   const m = /##\s*Requirements\s*\n([\s\S]*?)(\n##(?!#)|$)/.exec(c.body);
   return m ? (m[1].match(/^\d+\./gm) ?? []).length : 0;
@@ -200,8 +231,8 @@ function latestAction(c: Card): string | null {
     return e.action === "steps_done" ? `Finished: ${s.steps.at(-1)?.text ?? ""}` : e.action === "steps_planned" ? `Planned ${s.total} steps` : `Updated the steps (${s.total} in all)`;
   }
   // S-76: hand-offs between agents read as sentences.
-  if (e.action === "assign") return `${e.agent ?? "Claude"} gave it to ${e.to}`;
-  if (e.action === "task") return `${e.agent ?? "Claude"} asked ${e.to}: ${(e.detail ?? "").replace(/^T-\d+ for [^:]+: /, "")}`;
+  if (e.action === "assign") return `${named(e.agent)} gave it to ${named(e.to)}`;
+  if (e.action === "task") return `${named(e.agent)} asked ${named(e.to)}: ${(e.detail ?? "").replace(/^T-\d+ for [^:]+: /, "")}`;
   if (e.action === "task_done") return `Task result: ${(e.detail ?? "").replace(/^T-\d+ \w+: /, "")}`;
   return `${verb[e.action] ?? e.action}: ${e.detail ?? ""}`;
 }
@@ -304,8 +335,8 @@ function buildingGroup(): HTMLElement | null {
     return h(
       "div",
       { class: "group" },
-      h("div", { class: "hd" }, h("b", { class: "quiet" }, "No update from Claude")),
-      h("div", { class: "item build quiet", onclick: () => panTo(c.id) }, h("div", { class: "top" }, h("span", { class: "id" }, c.id), h("span", { class: "t" }, c.title)), h("div", { class: "why" }, `Still active, but Claude has not updated the board in ${quietLabel(quiet).replace("No update in ", "")}. Its session may have stopped.`)),
+      h("div", { class: "hd" }, h("b", { class: "quiet" }, `No update from ${worker(c)}`)),
+      h("div", { class: "item build quiet", onclick: () => panTo(c.id) }, h("div", { class: "top" }, h("span", { class: "id" }, c.id), h("span", { class: "t" }, c.title)), h("div", { class: "why" }, `Still active, but ${worker(c)} has not updated the board in ${quietLabel(quiet).replace("No update in ", "")}. Its session may have stopped.`)),
     );
   if (held.length)
     return h(
@@ -566,7 +597,7 @@ function rejectionsPanel(): HTMLElement | null {
   return h(
     "div",
     { class: "group" },
-    h("div", { class: "hd" }, h("b", { class: "rej" }, "Rejected, waiting on Claude"), h("span", {}, String(r.length))),
+    h("div", { class: "hd" }, h("b", { class: "rej" }, `Rejected, waiting on ${worker()}`), h("span", {}, String(r.length))),
     r.map((x) =>
       h(
         "div",
@@ -636,7 +667,7 @@ function agentBlock(a: AgentStatus): HTMLElement {
   const label = { working: "working", waiting: "waiting on you", idle: "idle", failed: "failed" }[a.state];
   // The spec it is on now: it may have started one since its state was written.
   const many = (data.agents?.length ?? 0) > 1;
-  const spec = (a.state === "working" ? data.cards.find((c) => c.kind === "spec" && c.status === "active" && (c.agent === a.agent || (!c.agent && !many))) : undefined) ?? (a.spec ? byId.get(a.spec) : undefined);
+  const spec = (a.state === "working" ? data.cards.find((c) => c.kind === "spec" && c.status === "active" && ((c.agent && named(c.agent) === named(a.agent)) || (!c.agent && !many))) : undefined) ?? (a.spec ? byId.get(a.spec) : undefined);
   const task = a.task ? data.tasks?.find((t) => t.id === a.task) : undefined;
   const q = a.question ? byId.get(a.question) : undefined;
   const body =
@@ -649,10 +680,10 @@ function agentBlock(a: AgentStatus): HTMLElement {
             stepsLine(spec),
           )
         : task
-          ? h("div", { class: "box", onclick: () => openSheet(task.spec, true) }, h("span", { class: "t" }, task.text), h("span", { class: "sub" }, `${task.id} from ${task.from}, under ${task.spec}`))
+          ? h("div", { class: "box", onclick: () => openSheet(task.spec, true) }, h("span", { class: "t" }, task.text), h("span", { class: "sub" }, `${task.id} from ${named(task.from)}, under ${task.spec}`))
           : h("div", { class: "box" }, h("span", { class: "t" }, "Reading what happened on the board"))
       : a.state === "waiting"
-        ? h("div", { class: "box", onclick: () => q && panTo(q.id) }, h("span", { class: "t" }, q ? `${q.id} ${q.title}` : "A question"), h("span", { class: "sub" }, `Answer it and ${a.agent} carries on`))
+        ? h("div", { class: "box", onclick: () => q && panTo(q.id) }, h("span", { class: "t" }, q ? `${q.id} ${q.title}` : "A question"), h("span", { class: "sub" }, `Answer it and ${named(a.agent)} carries on`))
         : a.state === "failed"
           ? h("div", { class: "box" }, h("span", { class: "t" }, a.error || "It stopped with an error"), h("span", { class: "sub" }, "It starts again on your next action"))
           : h("span", { class: "sub" }, a.stopped ? "Stopped. Starts on your next Build, answer or message" : "Starts on your next Build, answer or message");
@@ -671,7 +702,7 @@ function agentBlock(a: AgentStatus): HTMLElement {
           "Stop",
         )
       : null;
-  return h("div", { class: `agent-state ${a.state}` }, h("div", { class: "top" }, h("i", {}), h("b", {}, a.agent), h("span", { class: "st" }, label), stop), body);
+  return h("div", { class: `agent-state ${a.state}` }, h("div", { class: "top" }, agentDot(a.agent), h("b", {}, named(a.agent)), h("span", { class: "st" }, label), stop), body);
 }
 
 // S-76: one block per agent that is doing something, or the default's block when none is.
@@ -758,7 +789,7 @@ function countsRow(): HTMLElement {
   const spot = f ? f.discussing.length + f.next.length : 0;
   const rejections = data.rejections?.length ?? 0;
   const chips = [
-    rejections ? chip("rej", CHIP.rejected, rejections, "Rejected, waiting on Claude") : null,
+    rejections ? chip("rej", CHIP.rejected, rejections, `Rejected, waiting on ${worker()}`) : null,
     active
       ? held.length
         ? chip("held", CHIP.held, held[0].id, `${active.id}: ${waitingLabel(held)}`)
@@ -782,7 +813,7 @@ function countsRow(): HTMLElement {
 
 // ---------- cards ----------
 
-// S-13: results come from Claude through spill_checks (D-4). Clicking opens the viewer at Acceptance checks.
+// S-13: results come from Claude through spill.checks (D-4). Clicking opens the viewer at Acceptance checks.
 function checkRow(c: Card): HTMLElement | null {
   const run = data.checks?.[c.id];
   if (c.kind !== "spec" || (!hasChecks(c) && !run)) return null;
@@ -811,7 +842,7 @@ function fixSent(c: Card, names: string[]): boolean {
 }
 function fixButton(c: Card, names: string[]): HTMLElement {
   const sent = fixSent(c, names);
-  const b = h("button", { class: "fix", disabled: sent, title: sent ? "Sent to Claude" : `Ask Claude to fix ${names.length > 1 ? "these checks" : "this check"}` }, sent ? "Sent" : "Fix") as HTMLButtonElement;
+  const b = h("button", { class: "fix", disabled: sent, title: sent ? `Sent to ${worker(c)}` : `Ask ${worker(c)} to fix ${names.length > 1 ? "these checks" : "this check"}` }, sent ? "Sent" : "Fix") as HTMLButtonElement;
   b.onclick = async (ev) => {
     ev.stopPropagation();
     b.disabled = true;
@@ -906,11 +937,13 @@ function waitBadges(c: Card): HTMLElement[] {
   return [w.questions.length ? badge("question", w.questions) : null, w.designs.length ? badge("design", w.designs) : null].filter((x): x is HTMLElement => !!x);
 }
 
-// S-76: the agent a spec was given to or is built by, green while it works.
+// S-76, S-74: the agent that builds a spec, was given it, or drafted it. Its state is the status beside it.
 function agentPill(c: Card): HTMLElement | null {
-  if (!c.agent || ["done", "replaced", "rejected"].includes(c.status)) return null;
-  const on = data.agents?.some((a) => a.agent === c.agent && a.state === "working");
-  return h("span", { class: `agent-pill${on ? " on" : ""}`, title: `${c.agent} ${c.status === "active" ? "is building it" : "was given it"}` }, h("i", {}), c.agent);
+  if (["done", "replaced", "rejected"].includes(c.status)) return null;
+  const first = c.status === "draft" && !c.agent ? firstEvent(c.id) : null;
+  const who = c.agent ?? (c.status === "active" ? workerOf(c) : first?.actor === "claude" ? (first.agent ?? "Agent") : undefined);
+  if (!who) return null;
+  return h("span", { class: "agent-pill", title: `${named(who)} ${c.status === "active" ? "is building it" : first ? "drafted it" : "was given it"}` }, agentDot(who), named(who));
 }
 
 // S-76: tasks a lead agent handed to other agents under this spec.
@@ -926,7 +959,7 @@ function tasksBox(c: Card): HTMLElement | null {
       h(
         "div",
         { class: `task ${t.state}` },
-        h("div", { class: "top" }, h("i", {}), h("b", {}, t.agent), h("span", { class: "st" }, label[t.state]), h("span", { class: "sp" }), h("span", { class: "from" }, `${t.id} from ${t.from}`)),
+        h("div", { class: "top" }, agentDot(t.agent), h("b", {}, named(t.agent)), h("span", { class: "st" }, label[t.state]), h("span", { class: "sp" }), h("span", { class: "from" }, `${t.id} from ${named(t.from)}`)),
         h("div", { class: "t" }, t.text),
         t.result ? h("div", { class: "res" }, `Result: ${t.result}`) : null,
       ),
@@ -937,11 +970,11 @@ function tasksBox(c: Card): HTMLElement | null {
 function provenance(c: Card): string | null {
   const e = firstEvent(c.id);
   if (!e) return null;
-  const who = e.actor === "claude" ? (e.agent ?? "Claude") : "you";
+  const who = e.actor === "claude" ? named(e.agent) : "you";
   const verb = c.kind === "question" ? "Asked by" : c.kind === "decision" ? "Recorded by" : e.actor === "claude" ? "Drafted by" : "Added by";
   // S-76: who gave the spec to the agent building it.
   const assign = [...data.events].reverse().find((x) => x.card === c.id && x.action === "assign");
-  const by = assign ? ` Assigned to ${assign.to} by ${assign.actor === "claude" ? (assign.agent ?? "Claude") : "you"}.` : "";
+  const by = assign ? ` Assigned to ${named(assign.to)} by ${assign.actor === "claude" ? named(assign.agent) : "you"}.` : "";
   return `${verb} ${who}, ${ago(e.at)}.${by}`.replace(/\.$/, "");
 }
 
@@ -1159,9 +1192,9 @@ function specCard(c: Card): HTMLElement {
   else if (updateOf(c)) status = h("span", { class: "status upd" }, "Update requested");
   else if (quietFor(c)) status = h("span", { class: "status quiet" }, quietLabel(quietFor(c)));
   else if (c.status === "active")
-    status = h("span", { class: "status building" }, `${c.agent ?? "Claude"} building`, h("span", { class: "dots" }, h("i", { style: phase(1200) }), h("i", { style: phase(1200) }), h("i", { style: phase(1200) })));
+    status = h("span", { class: "status building" }, "Building", h("span", { class: "dots" }, h("i", { style: phase(1200) }), h("i", { style: phase(1200) }), h("i", { style: phase(1200) })));
   else if (c.status === "replaced") status = h("span", { class: "status replaced" }, linksOf(c, "replaced_by").length ? `Replaced by ${linksOf(c, "replaced_by")[0]}` : "Replaced");
-  else if (c.status === "draft") status = h("span", { class: "status" }, firstEvent(c.id) ? `Draft by ${firstEvent(c.id)!.actor === "claude" ? "Claude" : "you"}` : "Draft");
+  else if (c.status === "draft") status = h("span", { class: "status" }, firstEvent(c.id) && firstEvent(c.id)!.actor !== "claude" ? "Draft by you" : "Draft");
   else
     status = h(
       "span",
@@ -1358,7 +1391,7 @@ function redirectNote(c: Card): string | null {
   return last?.action === "redirect" ? (last.detail ?? "") : null;
 }
 function redirectBox(text: string, label = "Your answer"): HTMLElement {
-  return h("div", { class: "redirect" }, h("div", { class: "k" }, label), h("div", { class: "t" }, text), h("div", { class: "w" }, h("span", { class: "dots" }, h("i", { style: phase(1200) }), h("i", { style: phase(1200) }), h("i", { style: phase(1200) })), "Waiting on Claude"));
+  return h("div", { class: "redirect" }, h("div", { class: "k" }, label), h("div", { class: "t" }, text), h("div", { class: "w" }, h("span", { class: "dots" }, h("i", { style: phase(1200) }), h("i", { style: phase(1200) }), h("i", { style: phase(1200) })), `Waiting on ${worker()}`));
 }
 
 function questionCard(c: Card): HTMLElement {
@@ -1835,6 +1868,7 @@ function designsChip(c: Card): HTMLElement | null {
 
 interface DReply {
   by: "user" | "claude";
+  agent?: string;
   text: string;
   at: string;
   unsent?: boolean;
@@ -2060,7 +2094,7 @@ function reviewPanel(spec: string, key: string, mode: "one" | "board"): HTMLElem
     head.append(h("div", { class: "dzr-sub" }, `As approved${ref ? ` ${ago(ref.at)}` : ""}.`));
   }
 
-  const replies = (rs: DReply[]) => (rs.length ? h("div", { class: "dzr-replies" }, rs.map((x) => h("div", { class: "dzr-reply" }, h("div", {}, x.text), h("div", { class: "dzr-meta" }, x.unsent ? "You, not sent" : `${x.by === "claude" ? "Claude" : "You"}, ${ago(x.at)}`)))) : null);
+  const replies = (rs: DReply[]) => (rs.length ? h("div", { class: "dzr-replies" }, rs.map((x) => h("div", { class: "dzr-reply" }, h("div", {}, x.text), h("div", { class: "dzr-meta" }, x.unsent ? "You, not sent" : `${x.by === "claude" ? named(x.agent) : "You"}, ${ago(x.at)}`)))) : null);
   const items = [
     ...fb.pins.filter((p) => (fb.pinKey[p.n] ?? "") === key).map((p) => ({ at: p.at, el: pinItem(spec, p, boards, replies) })),
     ...fb.notes
@@ -2107,7 +2141,7 @@ function reviewPanel(spec: string, key: string, mode: "one" | "board"): HTMLElem
             ? h(
                 "div",
                 { class: "dzr-send" },
-                h("span", { class: "hint" }, "Not sent to Claude yet"),
+                h("span", { class: "hint" }, `Not sent to ${worker()} yet`),
                 h("span", { class: "sp" }),
                 h("button", { class: "btn primary sm", disabled: reviewSending ? "" : undefined, title: "Send review (Cmd+Enter)", onclick: () => sendReview(spec) }, reviewSending ? "Sending" : `Send review (${unsent})`),
               )
@@ -2536,7 +2570,7 @@ function compareIndex(c: Card): number {
 }
 function versionLabel(vs: (Version & { approved: boolean; v?: number; edit?: number })[], i: number): string {
   const v = vs[i];
-  const who = v.actor === "user" ? "you" : v.actor === "auto" ? "Spill" : "Claude";
+  const who = v.actor === "user" ? "you" : v.actor === "auto" ? "Spill" : named(v.agent);
   const what = i === vs.length - 1 ? "Current" : v.approved ? "Approved version" : i === 0 ? "First draft" : "Edited";
   // S-49: numbered by approval round; several edits within one version show as edits of it.
   const n = v.v ?? i + 1;
@@ -2687,14 +2721,14 @@ function inline(t: string): string {
 // Enough markdown for card bodies: headings, numbered and bulleted lists, paragraphs.
 function markdown(src: string): HTMLElement {
   const out: string[] = [];
-  let list: "ol" | "ul" | null = null;
-  const close = () => { if (list) out.push(`</${list}>`); list = null; };
+  let list: "ol" | "ul" | "ul in" | null = null; // "ul in": bullets under a numbered item
+  const close = () => { if (list) out.push(`</${list.slice(0, 2)}>`); list = null; };
   for (const raw of src.split("\n")) {
     const line = raw.trimEnd();
     let m: RegExpExecArray | null;
     if ((m = /^#{2,}\s+(.*)$/.exec(line))) { close(); out.push(`<h4>${inline(m[1])}</h4>`); }
     else if ((m = /^\s*(\d+)\.\s+(.*)$/.exec(line))) { if (list !== "ol") { close(); out.push("<ol>"); list = "ol"; } out.push(`<li><span class="n">${m[1]}</span><span>${inline(m[2])}</span></li>`); }
-    else if ((m = /^\s*[-*]\s+(.*)$/.exec(line))) { if (list !== "ul") { close(); out.push("<ul>"); list = "ul"; } out.push(`<li>${inline(m[1])}</li>`); }
+    else if ((m = /^\s*[-*]\s+(.*)$/.exec(line))) { const kind = /^\s{2,}/.test(line) && (list === "ol" || list === "ul in") ? "ul in" : "ul"; if (list !== kind) { close(); out.push(kind === "ul" ? "<ul>" : '<ul class="in">'); list = kind; } out.push(`<li>${inline(m[1])}</li>`); }
     else if (!line.trim()) close();
     else { close(); out.push(`<p>${inline(line)}</p>`); }
   }
@@ -2823,16 +2857,16 @@ function sheetActivity(c: Card): HTMLElement {
         : h(
         "div",
         { class: `ev ${e.actor}${seen && !seen.has(key(e)) ? " fresh" : ""}` },
-        h("span", { class: `who ${e.actor}` }, e.actor === "user" ? "You" : e.actor === "auto" ? "Auto" : "Claude"),
-        h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, verb[e.action] ?? e.action), h("span", { class: "a" }, ago(e.at))), e.detail ? (e.action === "status" ? status(e.detail) : ["comment", "update_request", "redirect"].includes(e.action) ? h("div", { class: "d" }, richView(e.detail)) : h("div", { class: "d" }, e.detail)) : null),
+        actorDot(e),
+        h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, actorName(e)), h("span", {}, verb[e.action] ?? e.action), h("span", { class: "a" }, ago(e.at))), e.detail ? (e.action === "status" ? status(e.detail) : ["comment", "update_request", "redirect"].includes(e.action) ? h("div", { class: "d" }, richView(e.detail)) : h("div", { class: "d" }, e.detail)) : null),
       ),
     ),
     building
       ? quietFor(c)
-        ? h("div", { class: "ev live quiet" }, h("span", { class: "who claude" }, "Claude"), h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, quietLabel(quietFor(c))), h("span", { class: "a" }, "its session may have stopped"))))
+        ? h("div", { class: "ev live quiet" }, agentDot(workerOf(c), "who"), h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, named(workerOf(c))), h("span", { class: "s" }, quietLabel(quietFor(c))), h("span", { class: "a" }, "its session may have stopped"))))
         : held.length
-        ? h("div", { class: "ev live held" }, h("span", { class: "who claude" }, "Claude"), h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, waitingLabel(held)), h("span", { class: "a" }, "your answer lets the build go on"))))
-        : h("div", { class: "ev live" }, h("span", { class: "who claude" }, "Claude"), h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, "building"), nextStep(c) ? h("span", { class: "a" }, nextStep(c)) : h("span", { class: "dots" }, h("i", { style: phase(1200) }), h("i", { style: phase(1200) }), h("i", { style: phase(1200) })))))
+        ? h("div", { class: "ev live held" }, agentDot(workerOf(c), "who"), h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, named(workerOf(c))), h("span", { class: "s" }, waitingLabel(held)), h("span", { class: "a" }, "your answer lets the build go on"))))
+        : h("div", { class: "ev live" }, agentDot(workerOf(c), "who"), h("div", { class: "body" }, h("div", { class: "line" }, h("b", {}, named(workerOf(c))), h("span", { class: "s" }, "building"), nextStep(c) ? h("span", { class: "a" }, nextStep(c)) : h("span", { class: "dots" }, h("i", { style: phase(1200) }), h("i", { style: phase(1200) }), h("i", { style: phase(1200) })))))
       : null,
   );
 }
@@ -2846,11 +2880,11 @@ function stepsEvent(e: SpillEvent, fresh: boolean | undefined): HTMLElement {
   return h(
     "div",
     { class: `ev ${e.actor}${fresh ? " fresh" : ""}` },
-    h("span", { class: `who ${e.actor}` }, e.actor === "user" ? "You" : e.actor === "auto" ? "Auto" : "Claude"),
+    actorDot(e),
     h(
       "div",
       { class: "body grow" },
-      h("div", { class: "line" }, h("b", {}, title), h("span", { class: "a" }, ago(e.at)), done ? h("span", { class: "tot" }, `${s.done} of ${s.total}`) : null),
+      h("div", { class: "line" }, h("b", {}, actorName(e)), h("span", {}, title), h("span", { class: "a" }, ago(e.at)), done ? h("span", { class: "tot" }, `${s.done} of ${s.total}`) : null),
       done ? h("div", { class: "d steps" }, s.steps.map((x) => stepRow(x.n, x.text, true))) : h("div", { class: "d muted" }, `${s.done} of ${s.total} done`),
     ),
   );
@@ -2871,7 +2905,7 @@ function sheetCode(c: Card): HTMLElement {
   return h(
     "div",
     { class: "codefiles" },
-    h("div", { class: "note" }, c.status === "replaced" ? "Recorded by Claude while building, and removed when this spec was replaced." : "Recorded by Claude while building. Replacing this spec removes these."),
+    h("div", { class: "note" }, c.status === "replaced" ? "Recorded while building, and removed when this spec was replaced." : "Recorded while building. Replacing this spec removes these."),
     files.map((f) => h("div", { class: `frow ${f.change}` }, h("span", { class: "p" }, f.path), h("span", { class: "c" }, f.change))),
   );
 }
@@ -2922,14 +2956,14 @@ function sheet(): HTMLElement | null {
         c.kind === "question" && c.status === "open" ? (redirectNote(c) !== null ? redirectBox(redirectNote(c)!) : answerForm(c, options(c))) : null,
       );
   // An open question's options are the answer buttons below, not a second list.
-  if (c.kind === "question" && c.status === "open" && options(c).length && sheetTab === "overview") body.querySelectorAll(".md ul").forEach((u) => u.remove());
+  if (c.kind === "question" && c.status === "open" && options(c).length && sheetTab === "overview") withoutOptions(body);
 
   // A comment can run to several lines: the box grows with it; Enter sends, Shift+Enter breaks the
   // line. Live redraws keep the draft, the focus and the caret.
   // S-33: on a done spec the box asks for an update; while one is open it adds to it.
   const updating = c.kind === "spec" && c.status === "done";
   const pendingUpd = updateOf(c);
-  const input = h("textarea", { rows: 1, placeholder: updating ? (pendingUpd ? "Add to the update" : `How should ${c.id} be updated?`) : `Comment to Claude about ${c.id}` }) as HTMLTextAreaElement;
+  const input = h("textarea", { rows: 1, placeholder: updating ? (pendingUpd ? "Add to the update" : `How should ${c.id} be updated?`) : `Comment to ${worker(c)} about ${c.id}` }) as HTMLTextAreaElement;
   input.value = commentDraft;
   const grow = () => {
     input.style.height = "auto";
@@ -3309,7 +3343,7 @@ function projectMenu(): HTMLElement {
     item("Decisions log", { right: String(decisions), onclick: () => openSearch(null, "D-") }),
     // S-73 req 2: copy the board's connect line.
     item("Connect an agent...", {
-      right: connected() ? `${connected()!.name}, ${ago(connected()!.seen)}` : "None",
+      right: connected() ? `${named(connected()!.name)}, ${agentState(connected()!.name).word}` : "None",
       onclick: async () => {
         menuOpen = false;
         render();
@@ -3370,7 +3404,7 @@ function openSettings(tab: typeof settingsTab = "general") {
   settingsEnter = !settingsOpen;
   settingsOpen = true;
   settingsTab = tab;
-  if (tab === "agents") void loadAgents();
+  if (tab !== "appearance") void loadAgents();
   menuOpen = false;
   render();
 }
@@ -3390,8 +3424,6 @@ type AgentRow = { name: string; command: string[]; state?: string; error?: strin
 type JoinedRow = { name: string; board: string; at: string; seen: string };
 let agentsInfo: { agents: AgentRow[]; default: string | null; projectDefault: string | null; parallel: number; joined?: JoinedRow[]; connectLine?: string } | null = null;
 let agentsError = "";
-const agentsTesting = new Set<string>();
-let agentDraft = { name: "", command: "" };
 async function loadAgents() {
   const before = JSON.stringify([agentsInfo?.joined, agentsInfo?.connectLine]);
   try {
@@ -3407,8 +3439,19 @@ async function loadAgents() {
 // ---------- connect an agent (S-73) ----------
 // The board's connect line (D-88): pasted into any agent, it runs `spill agent connect` and joins.
 let connectCopied = false;
+// Who drafts a blank board: the primary agent, else the one that joined last.
+const drafter = () => data.primary ?? connected()?.name;
 const connected = (): JoinedRow | null => agentsInfo?.joined?.[0] ?? null;
 const recentlySeen = (j: JoinedRow) => Date.now() - Date.parse(j.seen) < 10 * 60_000;
+// Settings says only this much about an agent: whether it would get your work now. One Spill starts was
+// available when last checked; one that joined answered Spill's test, or was seen in the last 10 minutes.
+function agentAvailable(name: string): boolean {
+  const run = agentsInfo?.agents.find((a) => named(a.name) === name);
+  if (run) return run.state === "available";
+  const l = data.names?.[name]?.link?.state;
+  const j = agentsInfo?.joined?.find((x) => named(x.name) === name);
+  return l === "connected" || (l !== "unreachable" && !!j && recentlySeen(j));
+}
 async function copyConnect(): Promise<boolean> {
   const line = agentsInfo?.connectLine;
   if (!line) return false;
@@ -3437,24 +3480,98 @@ function toast(text: string) {
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => el.remove(), 2600);
 }
-function connectBox(): HTMLElement {
-  const j = connected();
-  const line = agentsInfo?.connectLine ?? "";
-  const state = j ? "connected" : connectCopied ? "copied" : "none";
+// S-75 req 12: where an agent on this board stands, in the words every place shows.
+const HOW: Record<string, string> = { session: "Wakes through its Claude session.", command: "Wakes with its own command.", start: "Spill starts it.", listener: "Wakes through its listener." };
+function agentState(name: string): { word: string; line: string; sent?: string; retry?: true; ok?: true } {
+  const n = data.names?.[named(name)];
+  const l = n?.link;
+  if (n?.ask) return { word: "waiting for you", line: "Waiting for you to allow its command." };
+  if (n?.how === "none") return { word: "joined", line: "Spill can't wake it. It sees the board when it looks." };
+  if (!n?.how) return { word: "joined, not checked yet", line: `Waiting for ${named(name)} to choose how Spill wakes it.` };
+  if (l?.state === "connected") return { word: "connected", ok: true, line: `${HOW[n.how]}${l.sent && l.answered && !l.missed ? ` Answered in ${Math.max(1, Math.round((Date.parse(l.answered) - Date.parse(l.sent)) / 1000))} s.` : ""}` };
+  if (l?.state === "unreachable") return { word: "can't be reached", retry: true, line: `${sentence(l.error ?? "It did not answer")} Your messages are kept on the board.` };
+  return { word: "being checked", line: `Waiting for ${named(name)} to ${l?.step === "Taken" ? "answer" : "take it"}.`, sent: l?.sent };
+}
+const sentence = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}${/[.!?]$/.test(s) ? "" : "."}`;
+const sentAgo = (iso: string) => `Test message sent ${Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000))} s ago. `;
+setInterval(() => document.querySelectorAll<HTMLElement>("[data-sent]").forEach((e) => (e.textContent = sentAgo(e.dataset.sent!))), 1000);
+const agentsHere = () => (agentsInfo?.joined ?? []).map((j) => named(j.name)).filter((n) => data.names?.[n]?.here);
+async function wakeAnswer(name: string, action: "allow" | "refuse" | "retry", command?: string) {
+  if (!(await agentAction({ action, name, command }))) toast(agentsError);
+  await load();
+}
+// Req 9: the command an agent gave, allowed with one click.
+function allowBox(name: string): HTMLElement {
+  const n = data.names![name];
+  return h(
+    "div",
+    { class: "connect-box" },
+    h("div", { class: "cb-head" }, agentDot(name), h("b", { class: "cb-ask" }, n.how === "start" ? `Let Spill run this command to start ${name}?` : `Let Spill run this command to wake ${name}?`)),
+    h("span", { class: "cb-hint" }, `${name} chose it while connecting. Spill runs it on this Mac each time you build, answer or message, and asks again if it changes.`),
+    h("div", { class: "cb-line mono" }, n.ask!),
+    h("div", { class: "cb-acts" }, h("button", { class: "btn", onclick: () => void wakeAnswer(name, "refuse", n.ask) }, "Don't allow"), h("button", { class: "btn primary", onclick: () => void wakeAnswer(name, "allow", n.ask) }, "Allow")),
+  );
+}
+// Req 14: an agent that did not get the user's actions.
+function missedBox(name: string): HTMLElement {
+  const l = data.names![name].link!;
+  const over = (l.tries ?? 1) > 1 ? `Spill tried ${l.tries} times` : "Spill tried once";
   return h(
     "div",
     { class: "connect-box" },
     h(
       "div",
       { class: "cb-head" },
-      h("i", { class: `cb-dot${j && recentlySeen(j) ? " on" : ""}` }),
-      j ? h("span", { class: "cb-who" }, h("b", {}, j.name), " connected ", h("span", { class: "cb-ago" }, ago(j.seen))) : h("span", { class: "cb-who" }, state === "copied" ? "Waiting for an agent to connect" : "No agent connected"),
+      agentDot(name),
+      h("span", { class: "cb-who" }, h("b", {}, name), l.missed === 1 ? " didn't get your last message" : ` didn't get your last ${l.missed} messages`),
       h("span", { class: "sp" }),
-      h("button", { class: `btn${state === "none" ? " primary" : ""}${state === "copied" ? " copied" : ""}`, disabled: !line, onclick: () => void copyConnect() }, state === "copied" ? "Copied" : j ? "Copy again" : "Copy connect line"),
+      h("button", { class: "btn", onclick: () => openSettings("agents") }, "Open Settings"),
+      h("button", { class: "btn primary", onclick: () => void wakeAnswer(name, "retry") }, "Try again"),
     ),
-    h("div", { class: "cb-line mono" }, line || "Loading"),
-    j ? null : h("span", { class: "cb-hint" }, "Paste it into any agent that runs commands (Claude Code, Codex, OpenCode, a local agent). It learns Spill, reads your first message and drafts the board."),
+    h("span", { class: "cb-hint" }, `${over}: ${(l.error ?? "it did not answer").replace(/[.]$/, "")}. ${l.missed === 1 ? "It is" : "They are"} still on the board, and ${name} will see ${l.missed === 1 ? "it" : "them"} when it next looks.`),
   );
+}
+const askBoxes = () => agentsHere().filter((n) => data.names![n].ask).map(allowBox);
+function connectBox(): HTMLElement {
+  const j = connected();
+  const line = agentsInfo?.connectLine ?? "";
+  const copy = (label: string, cls = "") => h("button", { class: `btn${cls}`, disabled: !line, onclick: () => void copyConnect() }, connectCopied && !j ? "Copied" : label);
+  if (j) {
+    const name = named(j.name);
+    const s = agentState(name);
+    return h(
+      "div",
+      { class: "connect-box" },
+      h(
+        "div",
+        { class: "cb-head" },
+        agentDot(name),
+        h("span", { class: "cb-who" }, h("b", {}, name), /^joined/.test(s.word) ? ` ${s.word}` : ` ${s.word === "can't be reached" ? "" : "is "}${s.word}`),
+        h("span", { class: "sp" }),
+        s.retry ? h("button", { class: "btn", onclick: () => void wakeAnswer(name, "retry") }, "Try again") : s.ok || s.word === "joined" ? copy("Copy connect line") : null,
+      ),
+      h("span", { class: "cb-hint" }, s.sent ? h("span", { "data-sent": s.sent }, sentAgo(s.sent)) : null, s.line),
+    );
+  }
+  return h(
+    "div",
+    { class: "connect-box" },
+    h("div", { class: "cb-head" }, h("i", { class: "adot" }), h("span", { class: "cb-who" }, connectCopied ? "Waiting for an agent to connect" : "No agent connected"), h("span", { class: "sp" }), copy("Copy connect line", connectCopied ? " copied" : " primary")),
+    h("div", { class: "cb-line mono" }, line || "Loading"),
+    h("span", { class: "cb-hint" }, "Paste it into any agent that runs commands (Claude Code, Codex, OpenCode, a local agent). It learns Spill, reads your first message and drafts the board."),
+  );
+}
+// On a board with cards, what needs the user about an agent sits at the bottom, one at a time.
+const noticeRoot = document.body.appendChild(h("div", { class: "agent-notice" }));
+let noticeKey = "";
+function updateNotice() {
+  const here = data.blank || DESIGN_WIN || settingsOpen ? [] : agentsHere();
+  const ask = here.find((n) => data.names![n].ask);
+  const missed = here.find((n) => data.names![n].link?.state === "unreachable" && data.names![n].link!.missed);
+  const key = JSON.stringify([ask, ask && data.names![ask].ask, missed, missed && data.names![missed].link]);
+  if (key === noticeKey) return;
+  noticeKey = key;
+  noticeRoot.replaceChildren(...(ask ? [allowBox(ask)] : missed ? [missedBox(missed)] : []));
 }
 async function agentAction(body: Record<string, unknown>) {
   const r = await fetch("/api/agents", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
@@ -3462,13 +3579,6 @@ async function agentAction(body: Record<string, unknown>) {
   agentsError = j.error ?? "";
   await loadAgents();
   return !j.error;
-}
-async function testAgent(name: string) {
-  agentsTesting.add(name);
-  render();
-  await agentAction({ action: "test", name });
-  agentsTesting.delete(name);
-  render();
 }
 function stRow(label: string, help: string | null, ...control: (Node | string | null)[]): HTMLElement {
   return h("div", { class: "st-row" }, h("div", { class: "st-lbl" }, h("span", { class: "k" }, label), help ? h("span", { class: "help" }, help) : null), h("div", { class: "v" }, ...control));
@@ -3497,6 +3607,7 @@ function settingsPanel(): HTMLElement {
       stRow("Name", null, data.project || "Spill"),
       stRow("Folder", null, data.root ? mono(home(data.root)) : null, h("button", { class: "btn", onclick: () => post("/api/open-folder", { what: "project" }) }, "Show in Finder")),
       stRow("Board", "Kept in .spill/ in the project folder", `${plural(n("spec"), "spec")}, ${plural(n("question"), "question")}, ${plural(n("decision"), "decision")}`),
+      stRow("Specs building at once", null, stSegment([1, 2, 3].map((v) => [v, String(v)] as [number, string]), agentsInfo?.parallel ?? 3, (v) => void agentAction({ action: "parallel", parallel: v }))),
     ),
     stGroup(
       "Spill",
@@ -3512,75 +3623,23 @@ function settingsPanel(): HTMLElement {
     ),
   ];
   const info = agentsInfo;
-  const agentRow = (a: AgentRow) => {
-    const testing = agentsTesting.has(a.name);
-    const isDefault = info?.default === a.name;
-    const state = testing
-      ? h("span", { class: "st-tag" }, "Testing")
-      : a.state === "available"
-        ? h("span", { class: "st-tag ok" }, "Available")
-        : a.state === "not available"
-          ? h("span", { class: "st-tag no" }, "Not available")
-          : h("span", { class: "st-tag" }, "Not tested");
-    return h(
-      "div",
-      { class: "st-row st-agent" },
-      h(
-        "div",
-        { class: "st-lbl" },
-        h("span", { class: "k" }, a.name, isDefault ? h("span", { class: "st-tag" }, "Default") : null),
-        h("span", { class: "help mono" }, a.command.join(" ")),
-        a.state === "not available" && a.error && !testing ? h("span", { class: "help err" }, a.error) : null,
-      ),
-      h(
-        "div",
-        { class: "v" },
-        state,
-        isDefault ? null : h("button", { class: "btn", onclick: () => void agentAction({ action: "default", name: a.name }) }, "Make default"),
-        h("button", { class: "btn", disabled: testing, onclick: () => void testAgent(a.name) }, a.state === "not available" ? "Test again" : "Test"),
-        h("button", { class: "btn", onclick: () => void agentAction({ action: "remove", name: a.name }) }, "Remove"),
-      ),
-    );
-  };
-  const nameIn = h("input", { class: "st-in", placeholder: "Name", value: agentDraft.name, oninput: (e: Event) => (agentDraft.name = (e.target as HTMLInputElement).value) }) as HTMLInputElement;
-  const cmdIn = h("input", { class: "st-in mono", placeholder: "Command that starts it", value: agentDraft.command, oninput: (e: Event) => (agentDraft.command = (e.target as HTMLInputElement).value) }) as HTMLInputElement;
-  const add = async () => {
-    if (await agentAction({ action: "add", name: agentDraft.name, command: agentDraft.command })) {
-      const name = agentDraft.name.trim();
-      agentDraft = { name: "", command: "" };
-      void testAgent(name);
-    } else render();
-  };
-  cmdIn.onkeydown = nameIn.onkeydown = (e: KeyboardEvent) => e.key === "Enter" && void add();
+  // S-39 v3 (D-98): the project's agents, the primary one first, and the line that adds one. Nothing here edits an agent.
+  const names = [...new Set([...(info?.agents ?? []).map((a) => named(a.name)), ...agentsHere()])].sort((a, b) => Number(b === data.primary) - Number(a === data.primary));
   const agents = [
-    stGroup(
-      "Agents for this project",
-      "The default is the main agent. It assigns queued specs to the others.",
-      ...(info ? info.agents.map(agentRow) : [h("div", { class: "st-row" }, h("span", { class: "st-faint" }, "Loading"))]),
-      info && !info.agents.length ? h("div", { class: "st-row" }, h("span", { class: "st-faint" }, "No agents connected yet. Add one below.")) : null,
-      h("div", { class: "st-row st-add" }, nameIn, cmdIn, h("button", { class: "btn primary", onclick: () => void add() }, "Add")),
-      agentsError ? h("div", { class: "st-row" }, h("span", { class: "help err" }, agentsError)) : null,
-    ),
-    // S-73: sessions that joined this board themselves with the connect line.
-    stGroup(
-      "Connected sessions",
-      "Agent sessions that joined this board with its connect line. Spill doesn't start them; they work the board while their session is open.",
-      ...(info?.joined?.length
-        ? info.joined.map((j) =>
-            h(
-              "div",
-              { class: "st-row st-agent" },
-              h("div", { class: "st-lbl" }, h("span", { class: "k" }, j.name), h("span", { class: "help" }, `Joined ${ago(j.at)}, last seen ${ago(j.seen)}`)),
-              h("div", { class: "v" }, h("span", { class: `st-tag${recentlySeen(j) ? " ok" : ""}` }, recentlySeen(j) ? "Active" : "Idle"), h("button", { class: "btn", onclick: () => void agentAction({ action: "leave", name: j.name }) }, "Remove")),
-            ),
-          )
-        : [h("div", { class: "st-row" }, h("span", { class: "st-faint" }, "None yet."))]),
-      h("div", { class: "st-row" }, h("div", { class: "st-lbl" }, h("span", { class: "help mono" }, info?.connectLine ?? "")), h("div", { class: "v" }, h("button", { class: "btn", onclick: async () => toast((await copyConnect()) ? "Connect line copied" : "Could not copy") }, "Copy connect line"))),
-    ),
-    stGroup(
-      "Builds",
-      null,
-      stRow("Specs building at once", "The main agent decides which agent builds what.", stSegment([1, 2, 3].map((v) => [v, String(v)] as [number, string]), info?.parallel ?? 3, (v) => void agentAction({ action: "parallel", parallel: v }))),
+    h(
+      "div",
+      { class: "st-group" },
+      ...names.map((name) => {
+        const ok = agentAvailable(name);
+        return h(
+          "div",
+          { class: "st-row st-agent" },
+          agentDot(name),
+          h("div", { class: "st-lbl" }, h("span", { class: "k" }, name, name === data.primary ? h("span", { class: "st-tag" }, "Primary") : null)),
+          h("div", { class: "v" }, h("span", { class: `st-tag${ok ? " ok" : " off"}` }, ok ? "Available" : "Not available")),
+        );
+      }),
+      stRow("Add an agent", "Paste the connect line into its session.", h("button", { class: "btn primary", disabled: !info?.connectLine, onclick: async () => toast((await copyConnect()) ? "Connect line copied" : "Could not copy the connect line") }, "Copy connect line")),
     ),
   ];
   const appearance = [
@@ -3631,9 +3690,12 @@ function toolbar(needs: number): HTMLElement {
       "div",
       { class: "s-field", onclick: () => openSearch() },
       svg(SEARCH_ICON),
-      h("span", { class: "ph" }, "Search specs, questions, decisions"),
+      h("span", { class: "ph" }, "Search"),
       live ? null : h("span", { class: "offline" }, "Reconnecting"),
-      connected() ? h("span", { class: `tb-agent${recentlySeen(connected()!) ? " on" : ""}`, title: `${connected()!.name} connected, last seen ${ago(connected()!.seen)}` }, h("i", {}), connected()!.name) : null,
+      ...(agentsInfo?.joined ?? []).slice(0, 3).map((j) => {
+        const s = agentState(j.name);
+        return h("span", { class: `tb-agent${s.ok || recentlySeen(j) ? "" : " idle"}`, title: `${named(j.name)}: ${s.word}. ${s.line}` }, agentDot(j.name), named(j.name), s.retry ? h("span", { class: "tb-bad" }, "can't reach") : null);
+      }),
       needs ? h("button", { class: "needs", title: "Needs you", onclick: (e: Event) => (e.stopPropagation(), openSearch("needs")) }, h("i", {}), String(needs)) : null,
       h("span", { class: "kbd" }, "Cmd K"),
     ),
@@ -3840,14 +3902,15 @@ let fabKey = "";
 let wasBlank = false;
 let firstThread = false;
 function updateFab() {
+  updateNotice();
   // S-67 req 1: a blank board shows the new message box centered, in place of the corner button.
   if (data.blank && !DESIGN_WIN) {
     wasBlank = true;
-    const key = JSON.stringify(["first", draft("").files.length, msgSending, msgError, connectCopied, agentsInfo?.connectLine, connected()?.name, connected()?.seen]);
+    const key = JSON.stringify(["first", draft("").files.length, msgSending, msgError, connectCopied, agentsInfo?.connectLine, connected()?.name, data.names]);
     if (key === fabKey && fabRoot.firstChild) return;
     fabKey = key;
     // S-73: under the box, the line that connects an agent, and who is connected.
-    fabRoot.replaceChildren(h("div", { class: "first-chat" }, h("h1", { class: "fc-title" }, "What are we building?"), messageBox("", "Describe the project, paste a README or drop in files"), connectBox()));
+    fabRoot.replaceChildren(h("div", { class: "first-chat" }, h("h1", { class: "fc-title" }, "What are we building?"), messageBox("", "Describe the project, paste a README or drop in files"), ...(askBoxes().length ? askBoxes() : [connectBox()])));
     return;
   }
   // S-67 req 3: once sent, the first message shows as the first thread by the corner button until a card appears.
@@ -3856,7 +3919,7 @@ function updateFab() {
   const msgs = messages();
   const key = JSON.stringify([
     msgOpen, replyTo, olderShown, [...expanded], msgs.length, msgs.at(-1)?.at, data.messageState, msgPending, msgSending, msgError, seenAtOpen,
-    [...drafts].map(([k, d]) => [k, d.files.length]), missedReplies().length, Date.now() < replyUntil, firstThread,
+    [...drafts].map(([k, d]) => [k, d.files.length]), missedReplies().length, Date.now() < replyUntil, firstThread, data.names, data.primary,
   ]);
   if (key === fabKey && fabRoot.firstChild) return;
   fabKey = key;
@@ -3868,14 +3931,14 @@ function fab(): HTMLElement {
   const state = data.messageState ?? (msgPending ? "received" : null);
   const button = h(
     "button",
-    { class: `fab${state ? ` ${state}` : ""}`, title: state === "working" ? "Claude is working on your message" : state === "received" ? "Message received" : "Message Claude (/)", onclick: () => (msgOpen ? closeMessage() : openMessage()) },
+    { class: `fab${state ? ` ${state}` : ""}`, title: state === "working" ? `${worker()} is working on your message` : state === "received" ? "Message received" : `Message ${worker()} (/)`, onclick: () => (msgOpen ? closeMessage() : openMessage()) },
     svg(MSG_ICON.replace('width="16" height="16"', 'width="20" height="20"')),
     missed ? h("span", { class: "badge" }, String(missed)) : null,
   );
   const first = firstThread ? threads(data.messages ?? data.events).at(-1) : undefined;
   if (!msgOpen && first) return h("div", { class: "fab-wrap" }, h("div", { class: "fab-stack first" }, threadCard(first, first.items.findLast((e) => e.action === "message")?.at)), button);
   if (!msgOpen)
-    return h("div", { class: "fab-wrap" }, r && Date.now() < replyUntil ? h("div", { class: "fab-pop", onclick: openMessage }, h("b", {}, "Claude "), r.detail ?? "") : null, button);
+    return h("div", { class: "fab-wrap" }, r && Date.now() < replyUntil ? h("div", { class: "fab-pop", onclick: openMessage }, agentDot(r.agent), h("b", {}, `${named(r.agent)} `), r.detail ?? "") : null, button);
   const enter = animateIn;
   animateIn = false;
   const all = threads(data.messages ?? data.events);
@@ -3933,15 +3996,23 @@ function trackNewSpecs() {
   if (document.hidden || !document.hasFocus()) {
     const first = byId.get(fresh[0]);
     const n = notice.ids.length;
-    post("/api/notify", { title: n > 1 ? `${n} specs added` : `${first?.id} added`, body: n > 1 ? notice.ids.join(", ") : `${first?.title ?? ""} (by ${firstEvent(fresh[0])?.actor === "user" ? "you" : "Claude"})` });
+    post("/api/notify", { id: notice.ids[0], title: n > 1 ? `${n} specs added` : `${first?.id} added`, body: n > 1 ? notice.ids.join(", ") : `${first?.title ?? ""} (by ${firstEvent(fresh[0])?.actor === "user" ? "you" : named(firstEvent(fresh[0])?.agent)})` });
   }
 }
+
+// The app calls this when its notification is clicked: false until the board has loaded.
+(window as any).spillShow = (id: string) => {
+  if (!byId.has(id)) return false;
+  if (notice?.ids.includes(id)) notice = null;
+  openSheet(id, true);
+  return true;
+};
 
 function noticeDrop(): HTMLElement | null {
   if (!notice || Date.now() > notice.until) return null;
   const n = notice.ids.length;
   const first = byId.get(notice.ids[0]);
-  const who = firstEvent(notice.ids[0])?.actor === "user" ? "you" : "Claude";
+  const who = firstEvent(notice.ids[0])?.actor === "user" ? "you" : named(firstEvent(notice.ids[0])?.agent);
   const show = () => {
     const id = notice!.ids[0];
     notice = null;
@@ -4053,7 +4124,7 @@ function render() {
   const chrome = h("div", { class: "chrome", "data-tauri-drag-region": "" }, h("div", { class: "bar-wrap" }, searchOpen ? searchDrop() : topbar, menuOpen ? projectMenu() : searchOpen ? null : messageDrop()));
   updateFab();
   updateDiscussion();
-  app.replaceChildren(canvas, chrome, ...(strip ? [strip] : []), ...(side ? [side] : []), ...(settingsOpen ? [settingsPanel()] : []), ...(viewer ? [viewerPanel()].filter((x): x is HTMLElement => !!x) : []), ...(data.cards.length || data.blank ? [] : [h("div", { class: "empty reading" }, svg(SPINNER.replace('width="12" height="12"', 'width="16" height="16"')), "Claude is drafting the board from your message")]));
+  app.replaceChildren(canvas, chrome, ...(strip ? [strip] : []), ...(side ? [side] : []), ...(settingsOpen ? [settingsPanel()] : []), ...(viewer ? [viewerPanel()].filter((x): x is HTMLElement => !!x) : []), ...(data.cards.length || data.blank ? [] : [h("div", { class: "empty reading" }, svg(SPINNER.replace('width="12" height="12"', 'width="16" height="16"')), agentDot(drafter()), `${drafter() ? named(drafter()) : "Your agent"} is drafting the board from your message`)]));
   if (scroll) {
     canvas.scrollLeft = scroll.left;
     canvas.scrollTop = scroll.top;
@@ -4144,6 +4215,8 @@ async function load() {
   if (!r?.ok) return;
   const first = !data.cards.length;
   data = await r.json();
+  // S-75: an agent that just joined shows at once, not at the next look at the agents list.
+  if (Object.entries(data.names ?? {}).some(([n, a]) => a.here && !agentsInfo?.joined?.some((j) => named(j.name) === n))) void loadAgents();
   pruneFocus();
   // A sheet opened from the URL picks its tab once the board is known.
   if (first && openId) sheetTab = defaultTab(openId);
@@ -4297,6 +4370,7 @@ function partChanged(c: Card, title: string): boolean {
   return !!title && !!prev && partText(prev.body, title) !== partText(c.body, title);
 }
 
+const CLOSE_ICON = `<svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`;
 function partPanel(c: Card): HTMLElement | null {
   const part = PARTS.find(([k]) => k === discussPart);
   if (!part) return null;
@@ -4314,8 +4388,8 @@ function partPanel(c: Card): HTMLElement | null {
       h("b", {}, title || label),
       changed ? h("span", { class: "chg" }, "Changed") : null,
       h("span", { class: "sp" }),
-      changed && prev ? h("button", { class: "link", onclick: () => ((discussCompare = !discussCompare), updateDiscussion(true)) }, discussCompare ? "Show current" : `Compare with v${prev.v ?? versionsOf(c).length - 1}`) : null,
-      h("button", { class: "kb", title: "Close", onclick: () => ((discussPart = null), updateDiscussion(true)) }, "x"),
+      changed && prev ? h("button", { class: "link", onclick: () => ((discussCompare = !discussCompare), updateDiscussion(true)) }, discussCompare ? "Show current" : "See what changed") : null,
+      h("button", { class: "kb", title: "Close", "aria-label": "Close", onclick: () => ((discussPart = null), updateDiscussion(true)) }, svg(CLOSE_ICON)),
     ),
     h("div", { class: "dw-part-body" }, body),
   );
@@ -4343,8 +4417,7 @@ function timelineQuestion(spec: string, q: Card): HTMLElement {
   const open = q.status === "open";
   const d = linksOf(q, "answered_by")[0];
   const answer = d ? byId.get(d)?.title : undefined;
-  const body = markdown(q.body);
-  if (opts.length) body.querySelectorAll("ul").forEach((u) => u.remove());
+  const body = opts.length ? withoutOptions(markdown(q.body)) : markdown(q.body);
   return h(
     "div",
     { class: `dw-q${open ? " open" : ""}`, "data-item": q.id },
@@ -4369,7 +4442,7 @@ function timelineItem(c: Card, it: DItem, last: boolean): HTMLElement | null {
     return q ? timelineQuestion(c.id, q) : null;
   }
   if (it.type === "designs") return h("div", { class: "dw-q", "data-item": "designs" }, h("div", { class: "top" }, h("span", { class: "kind design" }, "Design"), h("b", {}, `${designsOf(c.id).length} frame${designsOf(c.id).length === 1 ? "" : "s"}`)), artRow(c.id));
-  const who = it.actor === "user" ? "You" : it.actor === "auto" ? "Spill" : (it.agent ?? "Claude");
+  const who = actorName(it);
   if (it.type === "change") {
     const part = PARTS.find(([, t]) => partChanged(c, t));
     return h(
@@ -4386,7 +4459,7 @@ function timelineItem(c: Card, it: DItem, last: boolean): HTMLElement | null {
   const text = h("div", { class: "text" }, richView(m.text));
   const started = discussTyping.get(typedKey(it));
   if (started !== undefined) typeIn(text, m.text, started, typedKey(it));
-  return h("div", { class: `dw-them${it.actor === "auto" ? " auto" : ""}${started !== undefined && Date.now() - started < 400 ? " new" : ""}` }, h("span", { class: "av" }), h("div", {}, h("span", { class: "who" }, who, h("span", { class: "when" }, ago(it.at))), text, files));
+  return h("div", { class: `dw-them${it.actor === "auto" ? " auto" : ""}${started !== undefined && Date.now() - started < 400 ? " new" : ""}` }, it.actor === "auto" ? h("span", { class: "av" }) : agentDot(it.agent, "av"), h("div", {}, h("span", { class: "who" }, who, h("span", { class: "when" }, ago(it.at))), text, files));
 }
 // S-68 req 14: a reply types in over at most 2.5 s, carrying on across redraws from when it started.
 function typeIn(el: HTMLElement, text: string, started: number, key: string) {
@@ -4492,7 +4565,7 @@ function updateDiscussion(force = false) {
   if (!c) return closeDiscussion();
   const items = discussItems.get(c.id);
   const qs = data.cards.filter((q) => q.kind === "question" && timelineSpec(q) === c.id);
-  const key = JSON.stringify([c, items, qs, versionsOf(c).length, designsOf(c.id).map((a) => [a.id, a.v, designHtml.has(`${c.id}/${a.id}@${a.v}`)]), data.checks?.[c.id], discussPart, discussCompare, discussError, [...answerDrafts], discussFiles.length, discussImage, waitingReply(items)]);
+  const key = JSON.stringify([c, items, qs, versionsOf(c).length, designsOf(c.id).map((a) => [a.id, a.v, designHtml.has(`${c.id}/${a.id}@${a.v}`)]), data.checks?.[c.id], discussPart, discussCompare, discussError, [...answerDrafts], discussFiles.length, discussImage, waitingReply(items), data.names, data.primary]);
   if (key === discussKey && !force) return;
   discussKey = key;
   if (discussAtUntil && Date.now() > discussAtUntil) discussAt = null;
@@ -4500,7 +4573,7 @@ function updateDiscussion(force = false) {
   const ed = discussComposer(c);
   const input = ed.element;
   const hadFocus = !!document.activeElement && input.contains(document.activeElement);
-  input.dataset.placeholder = `Discuss ${c.id} with ${c.agent ?? "Claude"}`;
+  input.dataset.placeholder = `Discuss ${c.id} with ${worker(c)}`;
   const picker = h("input", { type: "file", multiple: "", style: "display:none" }) as HTMLInputElement;
   picker.onchange = () => picker.files && addDiscussFiles(picker.files);
   const chips = discussFiles.length
@@ -4521,12 +4594,12 @@ function updateDiscussion(force = false) {
   const rows = (items ?? []).map((it, i) => timelineItem(c, it, i === lastChange)).filter((x): x is HTMLElement => !!x);
   // S-68 req 14: where the reply will appear; it fades in once, the dots keep going.
   const thinking = waitingReply(items);
-  if (thinking) rows.push(h("div", { class: `dw-them dw-thinking${discussThinking === c.id ? "" : " new"}`, "aria-label": `${c.agent ?? "Claude"} is thinking` }, h("span", { class: "av" }), h("div", { class: "dots" }, h("i", {}), h("i", {}), h("i", {}))));
+  if (thinking) rows.push(h("div", { class: `dw-them dw-thinking${discussThinking === c.id ? "" : " new"}`, "aria-label": `${worker(c)} is thinking` }, agentDot(workerOf(c), "av"), h("span", { class: "tk" }, `${worker(c)} is thinking`), h("div", { class: "dots" }, h("i", {}), h("i", {}), h("i", {}))));
   discussThinking = thinking ? c.id : null;
   // A timeline whose scroll is not restored yet (two redraws in one frame) has nothing to save.
   // One read at the bottom stays at the bottom, so a new reply is followed.
   if (prevTl instanceof HTMLElement && prevTl.dataset.ready && !discussAt) discussScroll.set(c.id, prevTl.scrollHeight - prevTl.scrollTop - prevTl.clientHeight < 40 ? 1e9 : prevTl.scrollTop);
-  const tl = h("div", { class: "dw-tl" }, h("div", { class: "dw-col" }, items ? (rows.length ? rows : h("div", { class: "dw-empty" }, `Nothing discussed yet. Write to ${c.agent ?? "Claude"} below.`)) : h("div", { class: "dw-empty" }, "Loading")));
+  const tl = h("div", { class: "dw-tl" }, h("div", { class: "dw-col" }, items ? (rows.length ? rows : h("div", { class: "dw-empty" }, `Nothing discussed yet. Write to ${worker(c)} below.`)) : h("div", { class: "dw-empty" }, "Loading")));
   // S-68 v2: Build and Reject stay on the card and sheet, not in this header. The open animations
   // play once: a redraw (a click, a draft, a board change) marks the window and a shown part still.
   const still = discussShown === c.id;
@@ -4550,7 +4623,7 @@ function updateDiscussion(force = false) {
         statusPill(c),
         h("span", { class: "sp" }),
         h("div", { class: "dw-parts" }, PARTS.map(([label, title]) => h("button", { class: discussPart === label ? "on" : "", onclick: () => ((discussPart = discussPart === label ? null : label), (discussCompare = false), updateDiscussion(true)) }, label, partChanged(c, title) ? h("i", { title: "Changed in the latest version" }) : null))),
-        h("button", { class: "kb", title: "Close (Esc)", onclick: closeDiscussion }, "x"),
+        h("button", { class: "kb", title: "Close (Esc)", onclick: closeDiscussion }, "Esc"),
       ),
       h(
         "div",

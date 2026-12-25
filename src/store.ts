@@ -64,11 +64,12 @@ export function kindOf(id: string): Kind | undefined {
 }
 
 // Walk up from `start` until a directory containing `.spill/` is found.
+// A board has a config.json. ~/.spill, where the app keeps its own files, is not one.
+export const hasBoard = (dir: string): boolean => existsSync(join(dir, ".spill", "config.json"));
 export function findSpillDir(start: string): string {
   let dir = resolve(start);
   while (true) {
-    const candidate = join(dir, ".spill");
-    if (existsSync(candidate)) return candidate;
+    if (hasBoard(dir)) return join(dir, ".spill");
     const parent = dirname(dir);
     if (parent === dir) throw new Error(`No .spill folder found from ${start}`);
     dir = parent;
@@ -160,6 +161,7 @@ export interface Version {
   at: string;
   actor: Actor;
   body: string;
+  agent?: string; // S-74: who edited it, when an agent did
   // How many events the log held when the version was saved; orders it against approvals made in the same millisecond.
   seq?: number;
 }
@@ -192,8 +194,10 @@ interface State {
   agentCursors?: Record<string, number>;
 }
 
-// S-76: which agent this process is, when Spill runs it.
-export const currentAgent = (): string | undefined => process.env.SPILL_AGENT || undefined;
+// S-76: which agent this process is: the one Spill runs, or (S-74) the joined one a command is from.
+let joinedAgent: string | undefined;
+export const actAs = (name: string | undefined): void => void (joinedAgent = name);
+export const currentAgent = (): string | undefined => process.env.SPILL_AGENT || joinedAgent;
 
 export class Store {
   readonly dir: string;
@@ -428,6 +432,25 @@ export class Store {
   // S-59: the events takeInbox would return, without advancing the cursor.
   unread(agent = currentAgent(), def?: string): SpillEvent[] {
     return this.events().slice(this.inboxCursor(agent)).filter((e) => this.forReader(e, agent, def));
+  }
+
+  renameCursors(to: (name?: string) => string | undefined): void {
+    const s = this.state();
+    const old = Object.entries(s.agentCursors ?? {}).filter(([n]) => to(n));
+    if (!old.length) return;
+    for (const [n, at] of old) {
+      delete s.agentCursors![n];
+      s.agentCursors![to(n)!] ??= at;
+    }
+    this.saveState(s);
+  }
+
+  // S-70: puts an inbox reading back, when the script that took it failed.
+  setInboxCursor(at: number, agent = currentAgent()): void {
+    const s = this.state();
+    if (agent) s.agentCursors = { ...s.agentCursors, [agent]: at };
+    else s.inboxCursor = at;
+    this.saveState(s);
   }
 
   // User and auto-approval events since the last call, then advance the cursor.

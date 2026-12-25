@@ -1,10 +1,11 @@
+import { type Link, wakeAllowed } from "./wake";
 import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Board } from "./board";
-import { Agents, agentFor, parallelLimit, projectDefault, setParallelLimit, setProjectDefault, splitCommand } from "./agents";
-import { connectLine } from "./setup";
+import { ACCENTS, Agents, agentFor, applyRenames, takeWaitingJoins, parallelLimit, projectDefault, setParallelLimit } from "./agents";
+import { connectLine, shq } from "./setup";
 import { type Runner, readStatuses } from "./run";
 import { Designs } from "./designs";
 import { writeLog } from "./log";
@@ -20,6 +21,16 @@ import { VERSION, checkUpdate, installedApp, installUpdate } from "./update";
 import { COMPILED } from "./self";
 
 const UI_DIR = join(import.meta.dir, "..", "ui");
+
+// S-74: every agent's color, by name, and the names it had before; and this project's primary agent.
+function agentNames(store: Store): { names: Record<string, { color: string; was?: string[]; here?: true; how?: string; ask?: string; link?: Link }>; primary: string | null } {
+  const agents = new Agents();
+  const here = agents.joinedTo(dirname(store.dir)).map((j) => j.name);
+  const names = Object.fromEntries(Object.entries(agents.names(dirname(store.dir))).map(([n, x]) => [n, { color: ACCENTS[x.accent] ?? "", ...(x.was ? { was: x.was } : {}),
+    // S-75: for the agents on this board, how each is woken, the command it wants allowed, and how that went.
+    ...(here.includes(n) ? { here: true as const, how: x.wake?.kind, ask: x.wake && !wakeAllowed(x.wake) && "command" in x.wake ? x.wake.command.map(shq).join(" ") : undefined, link: x.link } : {}) }]));
+  return { names, primary: projectDefault(store) ?? agents.appDefault() ?? null };
+}
 
 // The board page gets the latest 200 events. S-56: progress steps (one event per report, 30 to 100
 // a build) have their own allowance of 300, so a build does not push other cards' activity out.
@@ -94,6 +105,8 @@ function askApp(line: string): Promise<string> {
     const done = (r: string) => (sock.destroy(), resolve(r));
     sock.setTimeout(1500, () => done(""));
     sock.on("error", () => done(""));
+    // An app that does not know the request closes without a word.
+    sock.on("close", () => done(""));
     sock.on("connect", () => sock.write(`${line}\n`));
     sock.on("data", (d) => {
       got += d.toString();
@@ -156,9 +169,12 @@ export function boardHandler(store: Store, onChange: () => void = () => {}, runn
   // S-46: each spec's review feedback (pins, comments, reviews), for the viewer.
   const feedbackSummary = () => Object.fromEntries(new Designs(store).list().map((s) => [s.spec, new Designs(store, "user").feedback(s.spec)]));
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // S-70: a join an agent's sandbox kept out of ~/.spill waits in the project until the app reads it.
+  takeWaitingJoins(store);
+  applyRenames(store);
   const watcher = watch(store.dir, { recursive: true }, () => {
     clearTimeout(timer);
-    timer = setTimeout(onChange, 80);
+    timer = setTimeout(() => (takeWaitingJoins(store), onChange()), 80);
   });
 
   const json = (data: unknown, status = 200) => Response.json(data, { status });
@@ -216,7 +232,7 @@ export function boardHandler(store: Store, onChange: () => void = () => {}, runn
       "/richtext.css": () => new Response(RICH_CSS, { headers: { "content-type": "text/css;charset=utf-8" } }),
       "/logo.svg": () => asset("logo.svg", LOGO_SVG, "image/svg+xml"),
       "/app.js": async () => new Response(await bundle(), { headers: { "content-type": "text/javascript" } }),
-      "/api/board": () => json({ project: store.config().project, agents: Object.values(readStatuses(store)), tasks: store.tasks(), cards: store.all(), focus: store.focus(), checks: store.checks(), todos: store.todos(), files: store.files(), rejections: new Board(store, "user").rejections().map((r) => ({ id: r.card.id, reason: r.reason, at: r.at })), events: recentEvents(store), versions: Object.fromEntries(store.all().filter((c) => c.kind === "spec" && store.versions(c.id).length).map((c) => [c.id, new Board(store, "user").versions(c)])), messages: store.events().filter((e) => e.card === "-" && (e.action === "message" || e.action === "reply")), messageState: store.messageState(), root: dirname(store.dir), designs: designSummary(), feedback: feedbackSummary(), approvedDesigns: approvedSummary(), specVersions: Object.fromEntries(store.all().filter((c) => c.kind === "spec").map((c) => [c.id, new Board(store, "user").version(c)])), blank: new Board(store, "user").blank() }),
+      "/api/board": () => json({ project: store.config().project, ...agentNames(store), agents: Object.values(readStatuses(store)), tasks: store.tasks(), cards: store.all(), focus: store.focus(), checks: store.checks(), todos: store.todos(), files: store.files(), rejections: new Board(store, "user").rejections().map((r) => ({ id: r.card.id, reason: r.reason, at: r.at })), events: recentEvents(store), versions: Object.fromEntries(store.all().filter((c) => c.kind === "spec" && store.versions(c.id).length).map((c) => [c.id, new Board(store, "user").versions(c)])), messages: store.events().filter((e) => e.card === "-" && (e.action === "message" || e.action === "reply")), messageState: store.messageState(), root: dirname(store.dir), designs: designSummary(), feedback: feedbackSummary(), approvedDesigns: approvedSummary(), specVersions: Object.fromEntries(store.all().filter((c) => c.kind === "spec").map((c) => [c.id, new Board(store, "user").version(c)])), blank: new Board(store, "user").blank() }),
       // S-45: one artboard's HTML, for the spec viewer's previews and larger canvas.
       "/api/designs/:spec/:id": (req) => {
         const { spec, id } = req.params;
@@ -279,15 +295,15 @@ export function boardHandler(store: Store, onChange: () => void = () => {}, runn
       "/api/cards/:id/revert": {
         POST: (req) => act(req, (b) => user().revert({ id: req.params.id, reason: b.reason })),
       },
-      // S-1: a macOS notification for a new spec while the app is in the background. Title and body go
-      // to osascript as arguments, never into the script text.
+      // S-1: a new spec while the window is in the background: the Spill app sends the notification
+      // itself (src-tauri/src/mac.rs). A board open without the app sends none.
       "/api/notify": {
-        POST: (req) =>
-          act(req, (b) => {
-            if (process.platform !== "darwin") return;
-            const script = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
-            Bun.spawn(["osascript", ...script.flatMap((l) => ["-e", l]), String(b.title ?? "Spill").slice(0, 120), String(b.body ?? "").slice(0, 240)]);
-          }),
+        POST: async (req: Request) => {
+          const b = (await req.json().catch(() => ({}))) as { id?: string; title?: string; body?: string };
+          if (!/^S-\d+$/.test(b.id ?? "")) return json({ error: "No spec to notify about" }, 400);
+          const sent = await tellApp(["notify", dirname(store.dir), b.id, clean(b.title).slice(0, 120), clean(b.body).slice(0, 240)].join("\t"));
+          return json({ ok: true, sent });
+        },
       },
       // S-7: the project menu's "Open .spill folder".
       "/api/open-folder": {
@@ -337,21 +353,22 @@ export function boardHandler(store: Store, onChange: () => void = () => {}, runn
           const agents = new Agents();
           // S-73: the sessions that joined this board, and the line that connects one.
           const root = dirname(store.dir);
-          return json({ agents: agents.list(), default: agentFor(store, undefined, agents)?.name ?? null, projectDefault: projectDefault(store) ?? null, parallel: parallelLimit(store), joined: agents.joinedTo(root), connectLine: connectLine(root) });
+          return json({ agents: agents.list(), names: agents.names(root), accents: ACCENTS, default: projectDefault(store) ?? agents.appDefault() ?? null, projectDefault: projectDefault(store) ?? null, parallel: parallelLimit(store), joined: agents.joinedTo(root), connectLine: connectLine(root) });
         },
         POST: async (req: Request) => {
           const b = (await req.json().catch(() => ({}))) as { action?: string; name?: string; command?: string; parallel?: number };
           const agents = new Agents();
+          const root = dirname(store.dir);
           try {
             const name = String(b.name ?? "").trim();
-            if (b.action === "add") agents.add(name, splitCommand(String(b.command ?? "")));
-            else if (b.action === "remove") {
-              agents.remove(name);
-              if (projectDefault(store) === name) setProjectDefault(store, null, agents);
-            } else if (b.action === "test") return json({ ok: true, agent: await agents.test(name, 60_000) });
-            else if (b.action === "default") setProjectDefault(store, name, agents);
+            // S-39 v3: agents are added, tested and removed with `spill agent`, never from the page.
+            // S-75 reqs 9, 13: the user's answer on a command an agent gave, and Try again.
+            if (b.action === "allow" || b.action === "refuse") {
+              const w = agents.names(root)[name]?.wake;
+              if (!w || !("command" in w) || w.command.map(shq).join(" ") !== b.command) throw new Error("The command changed; look at it again");
+              agents.allowWake(name, w.command, b.action === "allow", root);
+            } else if (b.action === "retry") agents.setLink(name, undefined, root);
             else if (b.action === "parallel") setParallelLimit(store, Number(b.parallel));
-            else if (b.action === "leave") agents.leave(name, dirname(store.dir));
             else throw new Error("Unknown action");
             onChange();
             return json({ ok: true });

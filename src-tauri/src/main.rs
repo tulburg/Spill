@@ -17,7 +17,9 @@ use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem,
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 mod board;
+mod mac;
 use board::{Board, Event};
+use mac::alert;
 
 const RECENT_SHOWN: usize = 10;
 
@@ -54,11 +56,16 @@ fn socket_path() -> PathBuf {
     spill_home().join("app.sock")
 }
 
+// A board has a config.json. ~/.spill, where the app keeps its own files, is not one.
+fn has_board(dir: &Path) -> bool {
+    dir.join(".spill").join("config.json").is_file()
+}
+
 // The folder holding a .spill board: `dir` itself or the nearest folder above it.
 fn find_root(dir: &Path) -> Option<PathBuf> {
     let mut d = fs::canonicalize(dir).ok()?;
     loop {
-        if d.join(".spill").is_dir() {
+        if has_board(&d) {
             return Some(d);
         }
         if !d.pop() {
@@ -137,7 +144,7 @@ fn read_session() -> (Vec<PathBuf>, Option<PathBuf>) {
     for l in text.lines() {
         let Some((f, path)) = l.split_once('\t') else { continue };
         let root = PathBuf::from(path);
-        if !root.join(".spill").is_dir() || roots.contains(&root) {
+        if !has_board(&root) || roots.contains(&root) {
             continue;
         }
         if f == "1" {
@@ -154,7 +161,7 @@ fn restore(app: &AppHandle, asked: Option<PathBuf>) {
     let (saved, saved_front) = read_session();
     let asked_root = asked.as_ref().and_then(|d| find_root(d));
     if asked.is_none() && saved.is_empty() {
-        match read_recent().into_iter().map(|(_, p)| p).find(|p| p.join(".spill").is_dir()) {
+        match read_recent().into_iter().map(|(_, p)| p).find(|p| has_board(p)) {
             Some(p) => open_project(app, &p),
             None => on_menu(app, "open"),
         }
@@ -269,11 +276,6 @@ fn write_log(root: &Path, level: &str, what: &str, message: &str) {
     }
 }
 
-fn alert(title: &str, message: &str) {
-    let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-    let _ = Command::new("osascript").args(["-e", &format!("display alert \"{}\" message \"{}\"", q(title), q(message))]).status();
-}
-
 // The bun that runs boards. `spill app` passes its own (SPILL_BUN); an app opened from the
 // Dock or Finder gets a minimal PATH without bun, so look where bun is usually installed.
 fn bun_path() -> String {
@@ -308,15 +310,9 @@ fn spill_command(args: &[&str]) -> Vec<String> {
 // S-73 req 1: New Project picks or creates a folder, gives it a board (what `spill setup` does) and
 // opens it blank, on the chat box. A folder that already has a board just opens.
 fn new_project(app: &AppHandle) {
-    let script = "POSIX path of (choose folder with prompt \"Choose or create a folder for the new project\")";
-    let Ok(o) = Command::new("osascript").args(["-e", script]).output() else { return };
-    let path = String::from_utf8_lossy(&o.stdout).trim().trim_end_matches('/').to_string();
-    if !o.status.success() || path.is_empty() {
-        return;
-    }
-    let dir = PathBuf::from(&path);
-    if !dir.join(".spill").join("config.json").exists() {
-        let cmd = spill_command(&["setup", "--no-open"]);
+    let Some(dir) = mac::choose_folder("Choose or create a folder for the new project") else { return };
+    if !has_board(&dir) {
+        let cmd = spill_command(&["setup", "--no-open", "--by-user"]);
         match Command::new(&cmd[0]).args(&cmd[1..]).current_dir(&dir).output() {
             Ok(out) if out.status.success() => {}
             Ok(out) => return alert("Could not set up the project", String::from_utf8_lossy(&out.stderr).trim()),
@@ -360,16 +356,21 @@ fn link_cli() -> Result<PathBuf, String> {
 }
 
 // On the installed app's first launch, offer to add spill to the PATH (once; Settings can do it later).
-fn offer_cli_link() {
+fn offer_cli_link(app: &AppHandle) {
     let marker = spill_home().join("cli-offered");
     if bundled_spill().is_none() || marker.exists() {
         return;
     }
     let _ = fs::create_dir_all(spill_home());
     let _ = fs::write(&marker, "");
-    let script = "display dialog \"Add the spill command to your PATH? Agents and your terminal use it to reach your boards.\" buttons {\"Not now\", \"Add\"} default button \"Add\" with title \"Spill\"";
-    let out = Command::new("osascript").args(["-e", script]).output();
-    if out.map(|o| String::from_utf8_lossy(&o.stdout).contains("Add")).unwrap_or(false) {
+    // On the first window once it is open, so the board opens while it waits for an answer.
+    for _ in 0..200 {
+        if !app.webview_windows().is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    if mac::ask("Add the spill command to your PATH?", "Agents and your terminal use it to reach your boards.", &["Add", "Not now"]) == 0 {
         match link_cli() {
             Ok(link) => alert("spill is on your PATH", &format!("Linked {}. If your shell does not find it, add {} to your PATH.", link.display(), link.parent().map(|p| p.display().to_string()).unwrap_or_default())),
             Err(e) => alert("Could not add spill to the PATH", &e),
@@ -401,7 +402,7 @@ fn tell_windows(app: &AppHandle, label: &str, what: &str) {
 // Open the board for `dir` in a new window, or bring its window forward if it is already open.
 fn open_project(app: &AppHandle, dir: &Path) {
     let Some(root) = find_root(dir) else {
-        alert("No Spill board here", &format!("{} has no .spill folder, in it or above it.", dir.display()));
+        alert("No Spill board here", &format!("{} has no Spill board, in it or above it.", dir.display()));
         return;
     };
     let name = project_name(&root);
@@ -670,12 +671,8 @@ fn on_menu(app: &AppHandle, id: &str) {
         "open" => {
             let app = app.clone();
             thread::spawn(move || {
-                let out = Command::new("osascript").args(["-e", "POSIX path of (choose folder with prompt \"Open a Spill project\")"]).output();
-                if let Ok(o) = out {
-                    let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                    if o.status.success() && !path.is_empty() {
-                        open_project(&app, Path::new(&path));
-                    }
+                if let Some(dir) = mac::choose_folder("Open a Spill project") {
+                    open_project(&app, &dir);
                 }
             });
         }
@@ -708,6 +705,23 @@ fn on_menu(app: &AppHandle, id: &str) {
                 refresh_menu(app);
             }
         }
+    }
+}
+
+// S-1 req 6: a notification was clicked: its project's window comes forward (opening if it was closed)
+// and shows the spec, as Show in the board's own notice does.
+fn open_spec(app: &AppHandle, root: PathBuf, spec: String) {
+    open_project(app, &root);
+    let root = fs::canonicalize(&root).unwrap_or(root);
+    for _ in 0..200 {
+        let label = app.state::<AppState>().0.lock().unwrap().open.iter().find(|p| p.root == root).map(|p| p.label.clone());
+        let Some(label) = label else { return };
+        if let Some(w) = app.get_webview_window(&label) {
+            // A window that just opened is still loading its page.
+            let _ = w.eval(format!("(function f(n) {{ if (window.spillShow && window.spillShow({spec:?})) return; if (n) setTimeout(f, 200, n - 1); }})(100)"));
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -761,6 +775,16 @@ fn listen(app: AppHandle) {
                         let app = app.clone();
                         let (spec, view, id, snap) = (arg(2), arg(3), arg(4), arg(5));
                         thread::spawn(move || open_designs(&app, &root, &spec, &view, &id, &snap));
+                    }
+                }
+                // S-1: a board page has a new spec to tell about: notify<TAB>root<TAB>spec<TAB>title<TAB>body.
+                Some("notify") => {
+                    let root = fs::canonicalize(arg(1)).unwrap_or_default();
+                    let known = app.state::<AppState>().0.lock().unwrap().open.iter().any(|p| p.root == root);
+                    let _ = (&stream).write_all(if known { b"ok\n" } else { b"no\n" });
+                    if known {
+                        let log = root.clone();
+                        mac::notify(&root, &arg(2), &arg(3), &arg(4), move |e| write_log(&log, "warn", "notification", &e));
                     }
                 }
                 // S-72: Settings asks for spill on the PATH.
@@ -821,8 +845,10 @@ fn main() {
             let handle = app.handle().clone();
             app.set_menu(build_menu(&handle)?)?;
             app.on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
+            mac::start(&handle, open_spec);
             listen(handle.clone());
-            thread::spawn(offer_cli_link);
+            let offer = handle.clone();
+            thread::spawn(move || offer_cli_link(&offer));
             thread::spawn(move || restore(&handle, asked));
             Ok(())
         })

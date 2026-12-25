@@ -5,29 +5,31 @@ import { dirname, join } from "node:path";
 import { Board } from "../src/board";
 import { Designs } from "../src/designs";
 import { LOG_MAX, logFile, readLog, writeLog } from "../src/log";
-import { parseFlags, findTool, runTool, toolHelp, toolList } from "../src/call";
+import { functionHelp, functionList, runTool } from "../src/code";
 import { boardHandler } from "../src/server";
 import { answer } from "../src/pipe";
 import { COMPILED, selfCommand } from "../src/self";
-import { Agents, agentFor, parallelLimit, projectDefault, setParallelLimit, setProjectDefault, splitCommand } from "../src/agents";
+import { Agents, agentFor, parallelLimit, projectDefault, setParallelLimit, setProjectDefault } from "../src/agents";
 import { Runner, agentsLine, readStatus, workPrompt } from "../src/run";
 import { lineDiff } from "../src/diff";
-import { TOOLS } from "../src/tools";
-import { Store, formatCard, parseCard } from "../src/store";
-import { callTool, connectLine, connectText, setupFiles, setupNext, setupRoot } from "../src/setup";
-import { inboxLine } from "../src/wake";
+import { OVERLAP_RULE, TOOLS } from "../src/tools";
+import { Store, findSpillDir, formatCard, parseCard } from "../src/store";
+import { connectLine, connectText, setupFiles, setupNext, setupRoot } from "../src/setup";
+import { inboxLine, runWakeCommand, WakeCodes, WakeQueue, wakeAllowed, wakeText, wakeWho } from "../src/wake";
 
 const REPO_SPILL = join(import.meta.dir, "..", ".spill");
 
 // One agent call (S-70), shaped { result: { content, isError } } as the tests read it.
 const run = (s: Store, name: string, args: object = {}) => {
-  const r = runTool(s, name, args as Record<string, unknown>);
-  return { result: { content: r.content, ...(r.ok ? {} : { isError: true }) } };
+  const r = runTool(s, name, [args]);
+  return { result: { content: [{ type: "text", text: r.text }], data: r.data, ...(r.ok ? {} : { isError: true }) } };
 };
 // S-54: tests never write to the real ~/.spill/logs.
 process.env.SPILL_LOG_DIR = mkdtempSync(join(tmpdir(), "spill-logs-"));
+// Never the user's own list of agents.
+process.env.SPILL_AGENTS_FILE = join(process.env.SPILL_LOG_DIR, "agents.json");
 // S-60: tests run as a plain process, never as the Claude session that may have started them.
-for (const k of ["CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID"]) delete process.env[k];
+for (const k of ["CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDECODE"]) delete process.env[k];
 
 let dir: string;
 let store: Store;
@@ -182,7 +184,7 @@ describe("links and decisions", () => {
 describe("agent instructions (S-70)", () => {
   test("SPILL.md carries the full rules", () => {
     const text = readFileSync(join(REPO_SPILL, "SPILL.md"), "utf8");
-    for (const rule of ["fetch and update spec state", "A split is a reorganization", "Specs before code", "Only the user builds", "Read what the user wrote and act on what it means", "spill_checks", "(reverted)", "Fix failing check", "spill_reply", "update_request", "spill help", "Bash(spill:*)"])
+    for (const rule of ["Keep the board true", "A split is a reorganization", "Specs before code", "Only the user builds", "Read it and act on what it means", "spill.checks", "(reverted)", "Fix failing check", "spill.reply", "update_request", "spill help", ".spill/script.ts"])
       expect(text).toContain(rule);
   });
 });
@@ -270,7 +272,7 @@ describe("branch and replace (S-35)", () => {
     const id = shipped("a");
     claude.recordFiles({ id, files: [{ path: "src/a.ts", change: "removed" }] });
     expect(claude.files(id)).toEqual([{ path: "src/a.ts", change: "removed" }, { path: "src/b.ts", change: "changed" }]);
-    expect(() => user.recordFiles({ id, files: [{ path: "x", change: "new" }] })).toThrow("Only Claude");
+    expect(() => user.recordFiles({ id, files: [{ path: "x", change: "new" }] })).toThrow("Only agents");
   });
 
   test("a replacement is a question naming the files; replaced only after the user picks A", () => {
@@ -362,7 +364,7 @@ describe("deleting a card (S-53)", () => {
     claude.setStatus({ id: s.id, status: "active" });
     expect(() => claude.proposeDelete({ id: s.id, reason: "x" })).toThrow("is active");
     claude.setStatus({ id: s.id, status: "done" });
-    expect(() => claude.proposeDelete({ id: s.id, reason: "x" })).toThrow("spill_propose_replace");
+    expect(() => claude.proposeDelete({ id: s.id, reason: "x" })).toThrow("spill.proposeReplace");
   });
 
   test("a spec queued after the question is deleted on A; one being built reopens the question (v2 req 10)", () => {
@@ -408,7 +410,7 @@ describe("deleting a card (S-53)", () => {
     expect(new Designs(store).list().map((x) => x.spec)).toEqual([s.id]);
   });
 
-  test("spill_delete removes drafts at once and refuses anything with the user's say behind it (v3 req 12)", () => {
+  test("spill.delete removes drafts at once and refuses anything with the user's say behind it (v3 req 12)", () => {
     const s = claude.draftSpec({ title: "Draft with history", body: "## Purpose\nx" });
     claude.update({ id: s.id, body: "## Purpose\ny" });
     const q = claude.ask({ title: "Which?", body: "- A. One\n- B. Two", blocks: [s.id] });
@@ -427,13 +429,13 @@ describe("deleting a card (S-53)", () => {
     const a = claude.draftSpec({ title: "Approved" });
     a.status = "approved";
     store.save(a);
-    expect(() => claude.deleteDraft({ id: a.id, reason: "x" })).toThrow("spill_propose_delete");
+    expect(() => claude.deleteDraft({ id: a.id, reason: "x" })).toThrow("spill.proposeDelete");
     user.build({ id: a.id });
     expect(() => claude.deleteDraft({ id: a.id, reason: "x" })).toThrow("is queued");
     claude.setStatus({ id: a.id, status: "active" });
     expect(() => claude.deleteDraft({ id: a.id, reason: "x" })).toThrow("is active");
     claude.setStatus({ id: a.id, status: "done" });
-    expect(() => claude.deleteDraft({ id: a.id, reason: "x" })).toThrow("spill_propose_replace");
+    expect(() => claude.deleteDraft({ id: a.id, reason: "x" })).toThrow("spill.proposeReplace");
     expect(() => claude.deleteDraft({ id: dec.id, reason: "x" })).toThrow();
   });
 });
@@ -441,7 +443,7 @@ describe("deleting a card (S-53)", () => {
 describe("spec versions (S-34)", () => {
   const call = (name: string, args: object = {}) =>
     run(store, name, args) as any;
-  test("each text change keeps a version; the approved one is marked; spill_get lists the changes", () => {
+  test("each text change keeps a version; the approved one is marked; spill.get lists the changes", () => {
     claude.draftSpec({ title: "a", body: "## Requirements\n1. one\n2. two" });
     user.setStatus({ id: "S-1", status: "approved" });
     claude.update({ id: "S-1", body: "## Requirements\n1. one\n2. two, faster\n3. three" });
@@ -451,7 +453,7 @@ describe("spec versions (S-34)", () => {
     expect(vs).toHaveLength(3);
     expect(vs.map((v) => v.approved)).toEqual([true, false, false]);
     expect(vs.map((v) => v.actor)).toEqual(["claude", "claude", "claude"]);
-    const text = call("spill_get", { id: "S-1" }).result.content[0].text;
+    const text = call("spill.get", { id: "S-1" }).result.content[0].text;
     expect(text).toContain("## Changes since the approved version");
     expect(text).toContain("+2 -0 ~1 lines");
     expect(text).toContain("~ 2. two, faster");
@@ -462,7 +464,7 @@ describe("spec versions (S-34)", () => {
   test("a spec never edited has no versions and no changes", () => {
     claude.draftSpec({ title: "a", body: "x" });
     expect(claude.versions(store.get("S-1"))).toEqual([]);
-    expect(call("spill_get", { id: "S-1" }).result.content[0].text).not.toContain("Changes since");
+    expect(call("spill.get", { id: "S-1" }).result.content[0].text).not.toContain("Changes since");
   });
 });
 
@@ -524,34 +526,25 @@ describe("agent tools", () => {
   const call = (name: string, args: object = {}) =>
     run(store, name, args) as any;
 
-  test("spill help lists the 37 tools in order", () => {
-    expect(toolList().split("\n").map((l) => l.split(" ")[0])).toEqual([
-      "spill_board", "spill_get", "spill_ask", "spill_section",
-      "spill_draft_spec", "spill_update",
-      "spill_set_status", "spill_comment", "spill_link", "spill_unlink", "spill_record", "spill_files", "spill_propose_replace", "spill_propose_delete", "spill_delete", "spill_rejections", "spill_agents", "spill_assign", "spill_task", "spill_task_done", "spill_focus", "spill_checks", "spill_progress", "spill_reply", "spill_inbox",
-      "spill_design_list", "spill_design_create_artboard", "spill_design_write_html", "spill_design_read", "spill_design_update_styles", "spill_design_duplicate", "spill_design_delete", "spill_design_screenshot", "spill_design_feedback", "spill_design_reply",
-      "spill_batch", "spill_logs",
-    ]);
-  });
 
   test("progress steps: only while active, done by number, cleared on each new build (S-48)", () => {
     const c = claude.draftSpec({ title: "a", body: "## Requirements\n1. one\n2. two" });
     const text = (r: any) => r.result.content[0].text as string;
-    expect(call("spill_progress", { id: c.id, steps: [{ text: "x" }] }).result.isError).toBe(true);
+    expect(call("spill.progress", { id: c.id, steps: [{ text: "x" }] }).result.isError).toBe(true);
     user.build({ id: c.id });
-    expect(text(call("spill_set_status", { id: c.id, status: "active" }))).toContain("Next: record this build's progress steps with spill_progress");
-    expect(call("spill_progress", { id: c.id, done: [1] }).result.isError).toBe(true);
+    expect(text(call("spill.setStatus", { id: c.id, status: "active" }))).toContain("Next: record this build's progress steps with spill.progress");
+    expect(call("spill.progress", { id: c.id, done: [1] }).result.isError).toBe(true);
     const before = store.events().length;
     const steps = Array.from({ length: 40 }, (_, i) => ({ text: `Step ${i + 1}`, done: i < 10 }));
-    expect(text(call("spill_progress", { id: c.id, steps }))).toBe(`${c.id}: 10 of 40 steps (25%). Next: step 11, Step 11. Report it with done: [11] as soon as it is finished.`);
-    expect(text(call("spill_progress", { id: c.id, done: [11] }))).toStartWith(`${c.id}: 11 of 40 steps (28%). Next: step 12`);
+    expect(text(call("spill.progress", { id: c.id, steps }))).toBe(`${c.id}: 10 of 40 steps (25%). Next: step 11, Step 11. Report it with done: [11] as soon as it is finished.`);
+    expect(text(call("spill.progress", { id: c.id, done: [11] }))).toStartWith(`${c.id}: 11 of 40 steps (28%). Next: step 12`);
     // S-56: logged for Activity: the planned list, then the step finished.
     expect(store.events().slice(before).map((e) => [e.action, e.detail])).toEqual([["steps_planned", "10 of 40"], ["steps_done", "11 of 40\n11. Step 11"]]);
     expect(store.todos()[c.id].items.filter((x) => x.done).length).toBe(11);
-    expect(call("spill_progress", { id: c.id, done: [41] }).result.isError).toBe(true);
-    expect(call("spill_progress", { id: c.id, steps: [{ text: "" }] }).result.isError).toBe(true);
-    // A short list is asked to be broken down; the old name still works and fills the same bar.
-    expect(text(call("spill_todos", { id: c.id, items: [{ text: "Store", done: true }, { text: "Tool" }, { text: "UI" }, { text: "Tests" }] }))).toContain("Only 4 steps: break the build into smaller steps");
+    expect(call("spill.progress", { id: c.id, done: [41] }).result.isError).toBe(true);
+    expect(call("spill.progress", { id: c.id, steps: [{ text: "" }] }).result.isError).toBe(true);
+    // A short list is asked to be broken down; sending steps again fills the same bar.
+    expect(text(call("spill.progress", { id: c.id, steps: [{ text: "Store", done: true }, { text: "Tool" }, { text: "UI" }, { text: "Tests" }] }))).toContain("Only 4 steps: break the build into smaller steps");
     expect(store.todos()[c.id].items.length).toBe(4);
     claude.comment({ id: c.id, text: "Req 1 done" });
     claude.setStatus({ id: c.id, status: "done" });
@@ -568,79 +561,17 @@ describe("agent tools", () => {
     const c = claude.draftSpec({ title: "a" });
     user.build({ id: c.id });
     claude.setStatus({ id: c.id, status: "active" });
-    const say = (t: string) => call("spill_comment", { id: c.id, text: t }).result.content[0].text as string;
+    const say = (t: string) => call("spill.comment", { id: c.id, text: t }).result.content[0].text as string;
     expect(say("Started")).toContain("you have reported no step on");
-    call("spill_progress", { id: c.id, steps: Array.from({ length: 30 }, (_, i) => ({ text: `s${i}` })) });
+    call("spill.progress", { id: c.id, steps: Array.from({ length: 30 }, (_, i) => ({ text: `s${i}` })) });
     expect(say("Found the cause")).not.toContain("reported no step");
     expect(say("Req 1 done")).toContain("reported no step");
-    call("spill_progress", { id: c.id, done: [1, 2] });
+    call("spill.progress", { id: c.id, done: [1, 2] });
     expect(say("More")).not.toContain("reported no step");
     // Not on cards that are not being built.
     claude.draftSpec({ title: "b" });
-    expect(call("spill_comment", { id: "S-2", text: "x" }).result.content[0].text).not.toContain("reported no step");
-    expect(toolList()).not.toContain("spill_todos");
-  });
-
-  test("spill_batch runs every call in order, as one by one would (S-56)", () => {
-    const text = (r: any) => r.result.content[0].text as string;
-    const a = claude.draftSpec({ title: "a", body: "## Requirements\n1. one" });
-    const b = claude.draftSpec({ title: "b", body: "## Requirements\n1. one" });
-    user.build({ id: a.id });
-    user.build({ id: b.id });
-    const steps = Array.from({ length: 30 }, (_, i) => ({ text: `s${i + 1}` }));
-    // One by one on b, as a batch on a: the same board state either way.
-    call("spill_set_status", { id: b.id, status: "active" });
-    call("spill_progress", { id: b.id, steps });
-    const solo = text(call("spill_focus", { discussing: [b.id] }));
-    claude.setStatus({ id: b.id, status: "discussing" });
-    const r = call("spill_batch", { calls: [{ tool: "spill_get", args: { id: a.id } }, { tool: "spill_set_status", args: { id: a.id, status: "active" } }, { tool: "spill_progress", args: { id: a.id, steps } }, { tool: "spill_focus", args: { discussing: [a.id] } }] });
-    expect(r.result.isError).toBeUndefined();
-    const out = text(r).split("\n");
-    expect(out[0]).toStartWith(`1. spill_get: ${a.id} v1 (spec, queued) a`);
-    expect(text(r)).toContain(`2. spill_set_status: Moved ${a.id}`);
-    // The hints each tool gives still reach Claude.
-    expect(text(r)).toContain("Next: record this build's progress steps");
-    expect(text(r)).toContain(`3. spill_progress: ${a.id}: 0 of 30 steps (0%).`);
-    expect(text(r)).toContain(`4. spill_focus: ${solo.replace(b.id, a.id)}`);
-    expect(store.get(a.id).status).toBe("active");
-    expect(store.todos()[a.id].items.length).toBe(30);
-    expect(store.focus()!.discussing).toEqual([a.id]);
-    // Logged as the calls would be on their own.
-    expect(store.events().filter((e) => e.card === a.id).map((e) => e.action).slice(-3)).toEqual(["status", "steps_planned", "focus"]);
-  });
-
-  test("spill_batch checks every call first and runs nothing if one is wrong (S-56)", () => {
-    const c = claude.draftSpec({ title: "a" });
-    const before = store.events().length;
-    const r = call("spill_batch", { calls: [{ tool: "spill_comment", args: { id: c.id, text: "hi" } }, { tool: "spill_comentt", args: {} }, { tool: "spill_link", args: { from: c.id } }, { tool: "spill_batch", args: { calls: [] } }, { tool: "spill_design_screenshot", args: { spec: c.id, node: "ab-1" } }] });
-    expect(r.result.isError).toBe(true);
-    const t = r.result.content[0].text as string;
-    expect(t).toStartWith("Nothing ran");
-    expect(t).toContain("2. spill_comentt: no such tool");
-    expect(t).toContain("3. spill_link: missing type, to");
-    expect(t).toContain("4. spill_batch: cannot run in a batch");
-    expect(t).toContain("5. spill_design_screenshot: cannot run in a batch");
-    expect(store.events().length).toBe(before);
-    expect(store.get(c.id).comments).toBe("");
-    expect(call("spill_batch", { calls: [] }).result.isError).toBe(true);
-    expect(call("spill_batch", { calls: Array.from({ length: 51 }, () => ({ tool: "spill_board" })) }).result.isError).toBe(true);
-  });
-
-  test("spill_batch stops at the first failing call, keeps what ran, and logs the failure (S-56)", () => {
-    const c = claude.draftSpec({ title: "a" });
-    const r = call("spill_batch", { calls: [{ tool: "spill_comment", args: { id: c.id, text: "one" } }, { tool: "spill_comment", args: { id: c.id, text: "two" } }, { tool: "spill_set_status", args: { id: c.id, status: "active" } }, { tool: "spill_comment", args: { id: c.id, text: "four" } }, { tool: "spill_board" }] });
-    expect(r.result.isError).toBe(true);
-    const t = r.result.content[0].text as string;
-    expect(t).toContain(`1. spill_comment: Commented on ${c.id}`);
-    expect(t).toContain(`2. spill_comment: Commented on ${c.id}`);
-    expect(t).toMatch(/3\. spill_set_status failed: .*queued/);
-    expect(t).toContain("Not run: 4. spill_comment, 5. spill_board");
-    expect(store.get(c.id).comments).toContain("one");
-    expect(store.get(c.id).comments).toContain("two");
-    expect(store.get(c.id).comments).not.toContain("four");
-    const [e] = readLog(store);
-    expect(e).toMatchObject({ source: "agent", what: "spill_set_status", card: c.id });
-    expect(e.message).toContain("in spill_batch, call 3");
+    expect(call("spill.comment", { id: "S-2", text: "x" }).result.content[0].text).not.toContain("reported no step");
+    expect(functionList()).not.toMatch(/todos/i);
   });
 
   test("progress steps are logged for Activity and stay out of the inbox (S-56)", () => {
@@ -649,11 +580,11 @@ describe("agent tools", () => {
     claude.inbox();
     claude.setStatus({ id: c.id, status: "active" });
     const before = store.events().length;
-    call("spill_progress", { id: c.id, steps: Array.from({ length: 30 }, (_, i) => ({ text: `s${i + 1}` })) });
-    call("spill_progress", { id: c.id, done: [3, 1, 2] });
-    call("spill_progress", { id: c.id, done: [2] });
+    call("spill.progress", { id: c.id, steps: Array.from({ length: 30 }, (_, i) => ({ text: `s${i + 1}` })) });
+    call("spill.progress", { id: c.id, done: [3, 1, 2] });
+    call("spill.progress", { id: c.id, done: [2] });
     const steps = Array.from({ length: 31 }, (_, i) => ({ text: `s${i + 1}`, done: i < 4 }));
-    call("spill_progress", { id: c.id, steps });
+    call("spill.progress", { id: c.id, steps });
     const evs = store.events().slice(before);
     expect(evs.map((e) => [e.action, e.detail])).toEqual([
       ["steps_planned", "0 of 30"],
@@ -666,21 +597,21 @@ describe("agent tools", () => {
   });
 
   test("check results are stored per spec and logged (S-13)", () => {
-    call("spill_draft_spec", { title: "a", checked: "none related" });
-    expect(call("spill_checks", { id: "S-1", running: true }).result.content[0].text).toBe("Checks running on S-1");
+    call("spill.draftSpec", { title: "a", checked: "none related" });
+    expect(call("spill.checks", { id: "S-1", running: true }).result.content[0].text).toBe("Checks running on S-1");
     expect(store.checks()["S-1"].running).toBe(true);
-    const r = call("spill_checks", { id: "S-1", results: [{ name: "focus is stored", pass: true }, { name: "weights_sum.py", pass: false, detail: "sum 0.98" }] });
+    const r = call("spill.checks", { id: "S-1", results: [{ name: "focus is stored", pass: true }, { name: "weights_sum.py", pass: false, detail: "sum 0.98" }] });
     expect(r.result.content[0].text).toBe("S-1: 1 of 2 checks pass; failing: weights_sum.py");
     expect(store.checks()["S-1"]).toMatchObject({ running: false, results: [{ pass: true }, { name: "weights_sum.py", pass: false }] });
     expect(store.events().at(-1)!.detail).toBe("1 of 2 passed; weights_sum.py failed");
-    expect(call("spill_checks", { id: "S-1" }).result.isError).toBe(true);
-    expect(call("spill_checks", { id: "SEC-1", running: true }).result.isError).toBe(true);
+    expect(call("spill.checks", { id: "S-1" }).result.isError).toBe(true);
+    expect(call("spill.checks", { id: "SEC-1", running: true }).result.isError).toBe(true);
   });
 
   test("board-level messages reach the inbox and Claude replies (S-23)", () => {
     user.message("What is left before v1?");
-    expect(call("spill_inbox").result.content[0].text).toMatch(/user\s+message\s+-\s+What is left before v1\?/);
-    expect(call("spill_reply", { text: "Q-5, then S-13." }).result.content[0].text).toBe("Replied");
+    expect(call("spill.inbox").result.content[0].text).toMatch(/user\s+message\s+-\s+What is left before v1\?/);
+    expect(call("spill.reply", { text: "Q-5, then S-13." }).result.content[0].text).toBe("Replied");
     const last = store.events().at(-1)!;
     expect([last.actor, last.action, last.card, last.detail]).toEqual(["claude", "reply", "-", "Q-5, then S-13."]);
     expect(() => user.message("  ")).toThrow(/required/);
@@ -697,29 +628,29 @@ describe("agent tools", () => {
     expect([...readFileSync(path)]).toEqual([1, 2, 3]);
     user.message("Search feels slow", [path]);
     expect(store.messageState()).toBe("received");
-    expect(call("spill_inbox").result.content[0].text).toContain(`Search feels slow [attached: ${path}]`);
+    expect(call("spill.inbox").result.content[0].text).toContain(`Search feels slow [attached: ${path}]`);
     expect(store.messageState()).toBe("working");
-    call("spill_focus", { discussing: ["SEC-1"] });
+    call("spill.focus", { discussing: ["SEC-1"] });
     expect(store.messageState()).toBe("working");
-    call("spill_reply", { text: "Looking." });
+    call("spill.reply", { text: "Looking." });
     expect(store.messageState()).toBeNull();
     user.message("", [path]);
     expect(store.messageState()).toBe("received");
-    call("spill_inbox");
+    call("spill.inbox");
     claude.ask({ title: "Which page?" });
     expect(store.messageState()).toBeNull();
   });
 
   test("tool errors come back as isError results", () => {
-    call("spill_draft_spec", { title: "a", checked: "none related" });
-    const r = call("spill_set_status", { id: "S-1", status: "approved" });
+    call("spill.draftSpec", { title: "a", checked: "none related" });
+    const r = call("spill.setStatus", { id: "S-1", status: "approved" });
     expect(r.result.isError).toBe(true);
     expect(r.result.content[0].text).toMatch(/press Build on S-1/);
   });
 
   test("tools act as Claude", () => {
-    call("spill_draft_spec", { title: "a", checked: "none related" });
-    call("spill_link", { from: "S-1", type: "depends_on", to: "SEC-1" });
+    call("spill.draftSpec", { title: "a", checked: "none related" });
+    call("spill.link", { from: "S-1", type: "depends_on", to: "SEC-1" });
     expect(store.get("S-1").links).toEqual([{ type: "depends_on", target: "SEC-1" }]);
     expect(store.events().every((e) => e.actor === "claude")).toBe(true);
   });
@@ -732,17 +663,17 @@ describe("spotlight", () => {
   test("focus is stored, logged, and shown on the board", () => {
     claude.draftSpec({ title: "a" });
     claude.draftSpec({ title: "b" });
-    const r = call("spill_focus", { discussing: ["S-1"], next: ["S-2", "SEC-1"], note: "header lines" });
+    const r = call("spill.focus", { discussing: ["S-1"], next: ["S-2", "SEC-1"], note: "header lines" });
     expect(r.result.content[0].text).toBe("Spotlight: discussing S-1; next S-2, SEC-1 (header lines)");
     expect(store.focus()).toMatchObject({ discussing: ["S-1"], next: ["S-2", "SEC-1"], note: "header lines" });
     expect(store.events().at(-1)).toMatchObject({ actor: "claude", action: "focus", card: "S-1" });
-    expect(call("spill_board").result.content[0].text.split("\n")[0]).toBe("Spotlight: discussing S-1; next S-2, SEC-1 (header lines)");
+    expect(call("spill.board").result.content[0].text.split("\n")[0]).toBe("Spotlight: discussing S-1; next S-2, SEC-1 (header lines)");
   });
 
   test("unknown IDs are refused and change nothing", () => {
     claude.draftSpec({ title: "a" });
     claude.setFocus({ discussing: ["S-1"] });
-    const r = call("spill_focus", { discussing: ["S-9"] });
+    const r = call("spill.focus", { discussing: ["S-9"] });
     expect(r.result.isError).toBe(true);
     expect(store.focus()!.discussing).toEqual(["S-1"]);
   });
@@ -750,9 +681,9 @@ describe("spotlight", () => {
   test("clear removes the spotlight", () => {
     claude.draftSpec({ title: "a" });
     claude.setFocus({ next: ["S-1"] });
-    expect(call("spill_focus", { clear: true }).result.content[0].text).toBe("Spotlight cleared");
+    expect(call("spill.focus", { clear: true }).result.content[0].text).toBe("Spotlight cleared");
     expect(store.focus()).toBeNull();
-    expect(call("spill_board").result.content[0].text.split("\n")[0]).toBe("Spotlight: none");
+    expect(call("spill.board").result.content[0].text.split("\n")[0]).toBe("Spotlight: none");
   });
 });
 
@@ -764,28 +695,28 @@ describe("rejection queue", () => {
   test("a rejection waits with its reason and heads the board and inbox", () => {
     claude.draftSpec({ title: "a" });
     user.setStatus({ id: "S-1", status: "rejected", note: "too broad" });
-    expect(text("spill_rejections")).toMatch(/^S-1 a\n  rejected .*: too broad$/);
-    expect(text("spill_board").split("\n")[0]).toBe("Rejections waiting: S-1 (see spill_rejections)");
-    expect(text("spill_inbox").split("\n\n")[1]).toBe("Rejections waiting: S-1 (see spill_rejections)");
+    expect(text("spill.rejections")).toMatch(/^S-1 a\n  rejected .*: too broad$/);
+    expect(text("spill.board").split("\n")[0]).toBe("Rejections waiting: S-1 (see spill.rejections)");
+    expect(text("spill.inbox").split("\n\n")[1]).toBe("Rejections waiting: S-1 (see spill.rejections)");
   });
 
   test("moving the card to discussing empties the queue; re-rejecting brings it back", () => {
     claude.draftSpec({ title: "a" });
     user.setStatus({ id: "S-1", status: "rejected", note: "first" });
     claude.setStatus({ id: "S-1", status: "discussing" });
-    expect(text("spill_rejections")).toBe("No rejections waiting.");
+    expect(text("spill.rejections")).toBe("No rejections waiting.");
     user.setStatus({ id: "S-1", status: "rejected", note: "second" });
-    expect(text("spill_rejections")).toMatch(/: second$/);
+    expect(text("spill.rejections")).toMatch(/: second$/);
   });
 
   test("resolve keeps the card rejected, comments, and empties the queue", () => {
     claude.draftSpec({ title: "a" });
     user.setStatus({ id: "S-1", status: "rejected", note: "no" });
-    expect(text("spill_rejections", { resolve: "S-1", note: "dropping it" })).toBe("Resolved S-1; it stays rejected");
+    expect(text("spill.rejections", { resolve: "S-1", note: "dropping it" })).toBe("Resolved S-1; it stays rejected");
     expect(store.get("S-1").status).toBe("rejected");
     expect(store.get("S-1").comments).toContain("dropping it");
-    expect(text("spill_rejections")).toBe("No rejections waiting.");
-    expect(call("spill_rejections", { resolve: "S-1", note: "again" }).result.isError).toBe(true);
+    expect(text("spill.rejections")).toBe("No rejections waiting.");
+    expect(call("spill.rejections", { resolve: "S-1", note: "again" }).result.isError).toBe(true);
   });
 });
 
@@ -858,7 +789,7 @@ describe("one Build button (S-29 v2)", () => {
     claude.draftSpec({ title: "a" });
     expect(() => claude.ask({ title: "d", design: true })).toThrow(/must block/);
     expect(() => claude.ask({ title: "d", blocks: ["S-1"], design: true })).toThrow(/no designs yet/);
-    call("spill_design_create_artboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } });
+    call("spill.design.createArtboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } });
     const q = claude.ask({ title: "Design for S-1", body: "Look it over.\n- A. Yes\n- B. No", blocks: ["S-1"], design: true });
     expect(q.design).toBe(true);
     expect(q.body.trim()).toBe("Look it over.\n\n- A. Approve this design\n- B. Needs changes");
@@ -872,8 +803,8 @@ describe("one Build button (S-29 v2)", () => {
     expect(new Designs(store).list("S-1")[0].artboards[0].status).toBe("chosen");
 
     claude.draftSpec({ title: "b" });
-    call("spill_design_create_artboard", { spec: "S-2", title: "Calm", variant: "A", styles: { width: 400, height: 300 } });
-    call("spill_design_create_artboard", { spec: "S-2", title: "Bold", variant: "B", styles: { width: 400, height: 300 } });
+    call("spill.design.createArtboard", { spec: "S-2", title: "Calm", variant: "A", styles: { width: 400, height: 300 } });
+    call("spill.design.createArtboard", { spec: "S-2", title: "Bold", variant: "B", styles: { width: 400, height: 300 } });
     const q2 = claude.ask({ title: "Design for S-2", blocks: ["S-2"], design: true });
     expect(q2.body.trim()).toBe("- A. Variant A: Calm\n- B. Variant B: Bold\n- C. Needs changes");
     user.answer({ id: q2.id, picks: ["C"] });
@@ -882,19 +813,19 @@ describe("one Build button (S-29 v2)", () => {
     user.answer({ id: q3.id, picks: ["B"] });
     expect(status("S-2")).toBe("draft");
     expect(new Designs(store).list("S-2")[0].artboards.map((x) => [x.variant, x.status])).toEqual([["A", "waiting"], ["B", "chosen"]]);
-    expect(call("spill_design_feedback", { spec: "S-2" }).result.content[0].text).toContain("Variant B: chosen");
+    expect(call("spill.design.feedback", { spec: "S-2" }).result.content[0].text).toContain("Variant B: chosen");
   });
 
   test("a rewritten or reopened design question keeps its options, rebuilt from the designs (S-46 req 6)", () => {
     const call = (name: string, args: object) => run(store, name, args) as any;
     claude.draftSpec({ title: "a" });
-    call("spill_design_create_artboard", { spec: "S-1", title: "Calm", variant: "A", styles: { width: 400, height: 300 } });
-    call("spill_design_create_artboard", { spec: "S-1", title: "Bold", variant: "B", styles: { width: 400, height: 300 } });
+    call("spill.design.createArtboard", { spec: "S-1", title: "Calm", variant: "A", styles: { width: 400, height: 300 } });
+    call("spill.design.createArtboard", { spec: "S-1", title: "Bold", variant: "B", styles: { width: 400, height: 300 } });
     const q = claude.ask({ title: "Design for S-1", blocks: ["S-1"], design: true });
     claude.update({ id: q.id, body: "Redrawn to match the notes." });
     expect(store.get(q.id).body.trim()).toBe("Redrawn to match the notes.\n\n- A. Variant A: Calm\n- B. Variant B: Bold\n- C. Needs changes");
     user.answer({ id: q.id, picks: ["C"] });
-    call("spill_design_create_artboard", { spec: "S-1", title: "Warm", variant: "C", styles: { width: 400, height: 300 } });
+    call("spill.design.createArtboard", { spec: "S-1", title: "Warm", variant: "C", styles: { width: 400, height: 300 } });
     claude.setStatus({ id: q.id, status: "open" });
     expect(store.get(q.id).body).toContain("- C. Variant C: Warm\n- D. Needs changes");
     user.answer({ id: q.id, picks: ["C"] });
@@ -904,11 +835,11 @@ describe("one Build button (S-29 v2)", () => {
   test("a design question answered in the user's own words leaves Build to the user (S-46 req 8)", () => {
     const call = (name: string, args: object) => run(store, name, args) as any;
     claude.draftSpec({ title: "a" });
-    call("spill_design_create_artboard", { spec: "S-1", title: "Calm", variant: "A", styles: { width: 400, height: 300 } });
-    call("spill_design_create_artboard", { spec: "S-1", title: "Bold", variant: "B", styles: { width: 400, height: 300 } });
+    call("spill.design.createArtboard", { spec: "S-1", title: "Calm", variant: "A", styles: { width: 400, height: 300 } });
+    call("spill.design.createArtboard", { spec: "S-1", title: "Bold", variant: "B", styles: { width: 400, height: 300 } });
     const q = claude.ask({ title: "Design for S-1", blocks: ["S-1"], design: true });
     user.answer({ id: q.id, text: "Ok, B with a darker sky" });
-    const out = call("spill_record", { title: "B with a darker sky", question: q.id }).result.content[0].text;
+    const out = call("spill.record", { title: "B with a darker sky", question: q.id }).result.content[0].text;
     expect(out).toContain("S-1's Build button is enabled for the user");
     expect(status(q.id)).toBe("answered");
     expect(status("S-1")).toBe("draft");
@@ -920,10 +851,10 @@ describe("one Build button (S-29 v2)", () => {
 test("changing an approved spec's text says it needs approval again", () => {
   const call = (name: string, args: object) => (run(store, name, args) as any).result.content[0].text as string;
   claude.draftSpec({ title: "a", body: "## Requirements\n1. One" });
-  expect(call("spill_update", { id: "S-1", body: "## Requirements\n1. One\n2. Two" })).not.toContain("approve it again");
+  expect(call("spill.update", { id: "S-1", body: "## Requirements\n1. One\n2. Two" })).not.toContain("approve it again");
   user.setStatus({ id: "S-1", status: "approved" });
-  expect(call("spill_update", { id: "S-1", title: "b" })).not.toContain("approve it again");
-  expect(call("spill_update", { id: "S-1", body: "## Requirements\n1. One\n2. Two\n3. Three" })).toContain("set it to draft now (spill_set_status S-1 draft)");
+  expect(call("spill.update", { id: "S-1", title: "b" })).not.toContain("approve it again");
+  expect(call("spill.update", { id: "S-1", body: "## Requirements\n1. One\n2. Two\n3. Three" })).toContain(`set it to draft now (spill.setStatus("S-1", "draft"))`);
 });
 
 describe("message threads (S-30)", () => {
@@ -941,7 +872,7 @@ describe("message threads (S-30)", () => {
     expect(store.messageState()).toBe("received");
     Bun.sleepSync(2);
     user.message("follow up", [], t1);
-    const lines = call("spill_inbox").split("\n").slice(2);
+    const lines = call("spill.inbox").split("\n").slice(2);
     expect(lines[0]).toMatch(/first  \(new thread\)$/);
     expect(lines[2]).toContain(`follow up  (in thread of ${t1.slice(0, 16).replace("T", " ")})`);
     // Default: the latest open thread, which is t1 now (its follow up is newest).
@@ -949,7 +880,7 @@ describe("message threads (S-30)", () => {
     expect(msgs().at(-1)!.thread).toBe(t1);
     // t2 is still waiting; its message is not the latest, so the button settles on t1's reply.
     expect(store.messageState()).toBeNull();
-    expect(call("spill_reply", { text: "answer two", thread: t2.slice(0, 16).replace("T", " ") })).toBe("Replied");
+    expect(call("spill.reply", { text: "answer two", thread: t2.slice(0, 16).replace("T", " ") })).toBe("Replied");
     expect(msgs().at(-1)!.thread).toBe(t2);
     expect(() => user.message("x", [], "2001-01-01T00:00:00.000Z")).toThrow(/No thread/);
   });
@@ -983,8 +914,8 @@ describe("designs", () => {
   });
 
   test("create: two variants with one artboard each, files and index on disk", () => {
-    const a = newId(call("spill_design_create_artboard", { spec: "S-1", title: "Home", variant: "A", styles: { width: "390px", height: 844, background: "#fff" } }));
-    const b = newId(call("spill_design_create_artboard", { spec: "S-1", title: "Home", variant: "b", styles: { width: "390px", height: "844px" } }));
+    const a = newId(call("spill.design.createArtboard", { spec: "S-1", title: "Home", variant: "A", styles: { width: "390px", height: 844, background: "#fff" } }));
+    const b = newId(call("spill.design.createArtboard", { spec: "S-1", title: "Home", variant: "b", styles: { width: "390px", height: "844px" } }));
     expect(readdirSync(designDir()).sort()).toEqual([`${a}.html`, `${b}.html`, "index.json"].sort());
     const ix = index();
     expect(ix.artboards.map((x: any) => [x.id, x.variant, x.width, x.height, x.status])).toEqual([
@@ -993,86 +924,86 @@ describe("designs", () => {
     ]);
     expect(readFileSync(join(designDir(), `${a}.html`), "utf8")).toContain('style="width: 390px; height: 844px; background: #fff"');
     expect(store.events().filter((e) => e.action === "design" && e.card === "S-1" && e.actor === "claude")).toHaveLength(2);
-    expect(() => call("spill_design_create_artboard", { spec: "S-9", title: "x", styles: { width: 1, height: 1 } })).toThrow(/No card S-9/);
-    expect(() => call("spill_design_create_artboard", { spec: "S-1", title: "x", styles: { width: 1 } })).toThrow(/width and height/);
+    expect(() => call("spill.design.createArtboard", { spec: "S-9", title: "x", styles: { width: 1, height: 1 } })).toThrow(/No card S-9/);
+    expect(() => call("spill.design.createArtboard", { spec: "S-1", title: "x", styles: { width: 1 } })).toThrow(/width and height/);
   });
 
   test("write and read: the HTML comes back the same, with node ids", () => {
-    const ab = newId(call("spill_design_create_artboard", { spec: "S-1", title: "Card", styles: { width: 400, height: 300 } }));
+    const ab = newId(call("spill.design.createArtboard", { spec: "S-1", title: "Card", styles: { width: 400, height: 300 } }));
     const html = '<div style="display: flex; gap: 8px"><p style="color: red">Hi &amp; bye</p><img src="a.png"><svg viewBox="0 0 10 10"><path d="M0 0L10 10"/></svg></div>';
-    const out = call("spill_design_write_html", { spec: "S-1", html, target: ab, mode: "insert-children" });
+    const out = call("spill.design.writeHtml", { spec: "S-1", html, target: ab, mode: "insert-children" });
     const id = newId(out.replace(ab, ""));
-    const back = call("spill_design_read", { spec: "S-1", node: id });
+    const back = call("spill.design.read", { spec: "S-1", node: id });
     expect(back.replace(/ data-node="n-\d+"/g, "")).toBe(html.replace("<path d=\"M0 0L10 10\"/>", '<path d="M0 0L10 10"></path>'));
     // Ids are stable: read the whole artboard, then replace one child by id.
-    const pId = /<p data-node="(n-\d+)"/.exec(call("spill_design_read", { spec: "S-1", node: ab }))![1];
-    call("spill_design_write_html", { spec: "S-1", html: '<p data-node="n-1">New</p>', target: pId, mode: "replace" });
-    const after = call("spill_design_read", { spec: "S-1", node: id });
+    const pId = /<p data-node="(n-\d+)"/.exec(call("spill.design.read", { spec: "S-1", node: ab }))![1];
+    call("spill.design.writeHtml", { spec: "S-1", html: '<p data-node="n-1">New</p>', target: pId, mode: "replace" });
+    const after = call("spill.design.read", { spec: "S-1", node: id });
     expect(after).toContain(">New</p>");
     expect(after).not.toContain("Hi &amp; bye");
     expect(after).toContain('<img data-node=');
-    expect(() => call("spill_design_write_html", { spec: "S-1", html: "<p>x</p>", target: ab, mode: "replace" })).toThrow(/is an artboard/);
+    expect(() => call("spill.design.writeHtml", { spec: "S-1", html: "<p>x</p>", target: ab, mode: "replace" })).toThrow(/is an artboard/);
   });
 
   test("update_styles changes only that node", () => {
-    const ab = newId(call("spill_design_create_artboard", { spec: "S-1", title: "S", styles: { width: 200, height: 100 } }));
-    call("spill_design_write_html", { spec: "S-1", html: '<div style="padding: 4px"><span style="color: blue; font-size: 12px">a</span></div>', target: ab, mode: "insert-children" });
-    const before = call("spill_design_read", { spec: "S-1", node: ab });
+    const ab = newId(call("spill.design.createArtboard", { spec: "S-1", title: "S", styles: { width: 200, height: 100 } }));
+    call("spill.design.writeHtml", { spec: "S-1", html: '<div style="padding: 4px"><span style="color: blue; font-size: 12px">a</span></div>', target: ab, mode: "insert-children" });
+    const before = call("spill.design.read", { spec: "S-1", node: ab });
     const span = /<span data-node="(n-\d+)"/.exec(before)![1];
-    call("spill_design_update_styles", { spec: "S-1", updates: [{ nodeIds: [span], styles: { color: "green", fontSize: null, fontWeight: 600 } }] });
-    const after = call("spill_design_read", { spec: "S-1", node: ab });
+    call("spill.design.updateStyles", { spec: "S-1", updates: [{ nodeIds: [span], styles: { color: "green", fontSize: null, fontWeight: 600 } }] });
+    const after = call("spill.design.read", { spec: "S-1", node: ab });
     expect(after).toContain('style="color: green; font-weight: 600"');
     expect(after.replace(/<span[^>]*>/, "")).toBe(before.replace(/<span[^>]*>/, ""));
-    call("spill_design_update_styles", { spec: "S-1", updates: [{ nodeIds: [ab], styles: { width: "320px" } }] });
+    call("spill.design.updateStyles", { spec: "S-1", updates: [{ nodeIds: [ab], styles: { width: "320px" } }] });
     expect(index().artboards[0].width).toBe("320px");
   });
 
   test("duplicate nodes and artboards with fresh ids", () => {
-    const ab = newId(call("spill_design_create_artboard", { spec: "S-1", title: "Dup", styles: { width: 200, height: 100 } }));
-    const row = newId(call("spill_design_write_html", { spec: "S-1", html: "<div><b>x</b></div>", target: ab, mode: "insert-children" }).replace(ab, ""));
-    const copy = newId(call("spill_design_duplicate", { spec: "S-1", nodes: [{ id: row }] }));
+    const ab = newId(call("spill.design.createArtboard", { spec: "S-1", title: "Dup", styles: { width: 200, height: 100 } }));
+    const row = newId(call("spill.design.writeHtml", { spec: "S-1", html: "<div><b>x</b></div>", target: ab, mode: "insert-children" }).replace(ab, ""));
+    const copy = newId(call("spill.design.duplicate", { spec: "S-1", nodes: [{ id: row }] }));
     expect(copy).not.toBe(row);
-    const html = call("spill_design_read", { spec: "S-1", node: ab });
+    const html = call("spill.design.read", { spec: "S-1", node: ab });
     expect(html.match(/<b data-node="(n-\d+)"/g)).toHaveLength(2);
     expect(new Set(html.match(/data-node="[^"]+"/g)).size).toBe(html.match(/data-node="[^"]+"/g)!.length);
     expect(html.indexOf(`data-node="${row}"`)).toBeLessThan(html.indexOf(`data-node="${copy}"`));
-    const ab2 = newId(call("spill_design_duplicate", { spec: "S-1", nodes: [{ id: ab, variant: "B", title: "Dup B" }] }));
+    const ab2 = newId(call("spill.design.duplicate", { spec: "S-1", nodes: [{ id: ab, variant: "B", title: "Dup B" }] }));
     expect(ab2).toMatch(/^ab-/);
     expect(index().artboards.map((x: any) => [x.id, x.variant, x.title])).toEqual([
       [ab, "", "Dup"],
       [ab2, "B", "Dup B"],
     ]);
-    expect(call("spill_design_read", { spec: "S-1", node: ab2 }).match(/<b /g)).toHaveLength(2);
+    expect(call("spill.design.read", { spec: "S-1", node: ab2 }).match(/<b /g)).toHaveLength(2);
   });
 
   test("artboards without variants list plainly", () => {
-    call("spill_design_create_artboard", { spec: "S-1", title: "Only", styles: { width: 100, height: 100 } });
+    call("spill.design.createArtboard", { spec: "S-1", title: "Only", styles: { width: 100, height: 100 } });
     expect(index().artboards[0].variant).toBe("");
-    const list = call("spill_design_list", { spec: "S-1" });
+    const list = call("spill.design.list", { spec: "S-1" });
     expect(list).not.toContain("Variant");
     expect(list).toMatch(/ab-\d+\s+100px x 100px\s+waiting\s+Only/);
   });
 
   test("delete nodes and artboards, and list them by variant", () => {
-    const a = newId(call("spill_design_create_artboard", { spec: "S-1", title: "One", variant: "A", styles: { width: 100, height: 100 } }));
-    const b = newId(call("spill_design_create_artboard", { spec: "S-1", title: "Two", variant: "B", styles: { width: 100, height: 100 } }));
-    const n = newId(call("spill_design_write_html", { spec: "S-1", html: "<p>gone</p>", target: a, mode: "insert-children" }).replace(a, ""));
-    const list = call("spill_design_list", { spec: "S-1" });
+    const a = newId(call("spill.design.createArtboard", { spec: "S-1", title: "One", variant: "A", styles: { width: 100, height: 100 } }));
+    const b = newId(call("spill.design.createArtboard", { spec: "S-1", title: "Two", variant: "B", styles: { width: 100, height: 100 } }));
+    const n = newId(call("spill.design.writeHtml", { spec: "S-1", html: "<p>gone</p>", target: a, mode: "insert-children" }).replace(a, ""));
+    const list = call("spill.design.list", { spec: "S-1" });
     expect(list).toContain("S-1: 2 artboards");
     expect(list.indexOf("Variant A")).toBeLessThan(list.indexOf("Variant B"));
-    expect(call("spill_design_list")).toContain("S-1: 2 artboards");
-    call("spill_design_delete", { spec: "S-1", nodeIds: [n] });
-    expect(call("spill_design_read", { spec: "S-1", node: a })).not.toContain("gone");
-    call("spill_design_delete", { spec: "S-1", nodeIds: [b] });
+    expect(call("spill.design.list")).toContain("S-1: 2 artboards");
+    call("spill.design.delete", { spec: "S-1", nodeIds: [n] });
+    expect(call("spill.design.read", { spec: "S-1", node: a })).not.toContain("gone");
+    call("spill.design.delete", { spec: "S-1", nodeIds: [b] });
     expect(readdirSync(designDir())).not.toContain(`${b}.html`);
-    expect(call("spill_design_list", { spec: "S-1" })).not.toContain("Two");
-    expect(() => call("spill_design_read", { spec: "S-1", node: b })).toThrow(/No node/);
+    expect(call("spill.design.list", { spec: "S-1" })).not.toContain("Two");
+    expect(() => call("spill.design.read", { spec: "S-1", node: b })).toThrow(/No node/);
   });
 
   // S-46
   test("review: pins and comments reach the inbox, feedback gives positions, Claude replies and resolves", () => {
-    const a = newId(call("spill_design_create_artboard", { spec: "S-1", title: "Home", variant: "A", styles: { width: 400, height: 300 } }));
-    newId(call("spill_design_create_artboard", { spec: "S-1", title: "Home", variant: "B", styles: { width: 400, height: 300 } }));
+    const a = newId(call("spill.design.createArtboard", { spec: "S-1", title: "Home", variant: "A", styles: { width: 400, height: 300 } }));
+    newId(call("spill.design.createArtboard", { spec: "S-1", title: "Home", variant: "B", styles: { width: 400, height: 300 } }));
     store.takeInbox();
     const u = new Designs(store, "user");
     const pin = u.pin({ spec: "S-1", artboard: a, x: 120.4, y: 80, text: "Bigger title" });
@@ -1081,7 +1012,7 @@ describe("designs", () => {
     expect(() => u.note({ spec: "S-1", text: "no variant named" })).toThrow(/variants A, B/);
     // S-46 v5: nothing reaches Claude until the review is sent, then as one line.
     expect(store.takeInbox()).toEqual([]);
-    expect(call("spill_design_feedback", { spec: "S-1" })).not.toContain("Bigger title");
+    expect(call("spill.design.feedback", { spec: "S-1" })).not.toContain("Bigger title");
     expect(u.unsentCount("S-1")).toBe(2);
     expect(u.sendReview("S-1")).toBe(2);
     const inbox = store.takeInbox();
@@ -1089,19 +1020,19 @@ describe("designs", () => {
       ["user", "design_review", `review with 2 notes:\n- variant A, pin 1 on ${a} "Home" at (120, 80): Bigger title\n- variant B, comment c-1: Too dark overall`],
     ]);
     expect(() => u.sendReview("S-1")).toThrow(/Nothing to send/);
-    const fb = call("spill_design_feedback", { spec: "S-1" });
+    const fb = call("spill.design.feedback", { spec: "S-1" });
     expect(fb).toContain(`Variant A: waiting\n  Pin 1 on ${a} "Home" at (120, 80): Bigger title`);
     expect(fb).toContain("Variant B: waiting\n  Comment c-1: Too dark overall");
-    expect(call("spill_design_reply", { spec: "S-1", pin: 1, text: "Made it 32px", resolve: true })).toBe("Replied to and resolved pin 1");
-    expect(call("spill_design_reply", { spec: "S-1", comment: "c-1", text: "Lightened it" })).toBe("Replied to comment c-1");
-    const after = call("spill_design_feedback", { spec: "S-1" });
+    expect(call("spill.design.reply", { spec: "S-1", pin: 1, text: "Made it 32px", resolve: true })).toBe("Replied to and resolved pin 1");
+    expect(call("spill.design.reply", { spec: "S-1", comment: "c-1", text: "Lightened it" })).toBe("Replied to comment c-1");
+    const after = call("spill.design.feedback", { spec: "S-1" });
     expect(after).not.toContain("Pin 1");
     expect(after).toContain("    You: Lightened it");
     expect(after).toContain("1 open note, 1 resolved.");
   });
 
   test("review session: unsent notes can be edited or removed, replies wait too, Claude sees only sent ones (S-46 v5)", () => {
-    const a = newId(call("spill_design_create_artboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } }));
+    const a = newId(call("spill.design.createArtboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } }));
     store.takeInbox();
     const u = new Designs(store, "user");
     u.pin({ spec: "S-1", artboard: a, x: 1, y: 2, text: "Typo" });
@@ -1111,30 +1042,30 @@ describe("designs", () => {
     expect(u.feedback("S-1").pins.map((p) => [p.n, p.text, p.unsent])).toEqual([[1, "Fix the typo", true]]);
     u.sendReview("S-1");
     expect(() => u.editUnsent({ spec: "S-1", pin: 1, text: "late" })).toThrow(/Only an unsent note/);
-    call("spill_design_reply", { spec: "S-1", pin: 1, text: "Fixed" });
+    call("spill.design.reply", { spec: "S-1", pin: 1, text: "Fixed" });
     expect(u.reply({ spec: "S-1", pin: 1, text: "Thanks, also the size" })).toBe("Reply on pin 1 added to the review");
-    expect(call("spill_design_feedback", { spec: "S-1" })).not.toContain("also the size");
+    expect(call("spill.design.feedback", { spec: "S-1" })).not.toContain("also the size");
     store.takeInbox();
     u.sendReview("S-1");
     expect(store.takeInbox()[0].detail).toBe("review with 1 note:\n- reply on pin 1: Thanks, also the size");
-    expect(call("spill_design_feedback", { spec: "S-1" })).toContain("also the size");
+    expect(call("spill.design.feedback", { spec: "S-1" })).toContain("also the size");
   });
 
   test("review: Claude resolves comments too; resolved notes leave the feedback list; only Claude resolves", () => {
-    const a = newId(call("spill_design_create_artboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } }));
+    const a = newId(call("spill.design.createArtboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } }));
     const u = new Designs(store, "user");
     u.pin({ spec: "S-1", artboard: a, x: 10, y: 10, text: "Move this" });
     u.note({ spec: "S-1", text: "Warmer colors" });
-    expect(run(store, "spill_design_reply", { spec: "S-1", comment: "c-1", text: "x" }) as any).toMatchObject({ result: { isError: true } });
+    expect(run(store, "spill.design.reply", { spec: "S-1", comment: "c-1", text: "x" }) as any).toMatchObject({ result: { isError: true } });
     u.sendReview("S-1");
-    expect(() => u.reply({ spec: "S-1", comment: "c-1", resolve: true })).toThrow(/Only Claude resolves/);
-    expect(call("spill_design_reply", { spec: "S-1", comment: "c-1", text: "Warmed the palette", resolve: true })).toBe("Replied to and resolved comment c-1");
-    let fb = call("spill_design_feedback", { spec: "S-1" });
+    expect(() => u.reply({ spec: "S-1", comment: "c-1", resolve: true })).toThrow(/Only agents resolve/);
+    expect(call("spill.design.reply", { spec: "S-1", comment: "c-1", text: "Warmed the palette", resolve: true })).toBe("Replied to and resolved comment c-1");
+    let fb = call("spill.design.feedback", { spec: "S-1" });
     expect(fb).not.toContain("Warmer colors");
     expect(fb).toContain("Pin 1 on");
     expect(fb).toContain("1 open note, 1 resolved.");
-    expect(call("spill_design_reply", { spec: "S-1", pin: 1, resolve: true })).toBe("Resolved pin 1");
-    fb = call("spill_design_feedback", { spec: "S-1" });
+    expect(call("spill.design.reply", { spec: "S-1", pin: 1, resolve: true })).toBe("Resolved pin 1");
+    fb = call("spill.design.feedback", { spec: "S-1" });
     expect(fb).toContain("0 open notes, 2 resolved.");
     // Kept in the file (for approved snapshots), just marked resolved.
     const kept = new Designs(store).feedback("S-1");
@@ -1145,8 +1076,8 @@ describe("designs", () => {
   });
 
   test("review: no accept or reject in the viewer; old review records are not shown", () => {
-    call("spill_design_create_artboard", { spec: "S-1", title: "Home", variant: "A", styles: { width: 400, height: 300 } });
-    call("spill_design_create_artboard", { spec: "S-1", title: "Home", variant: "B", styles: { width: 400, height: 300 } });
+    call("spill.design.createArtboard", { spec: "S-1", title: "Home", variant: "A", styles: { width: 400, height: 300 } });
+    call("spill.design.createArtboard", { spec: "S-1", title: "Home", variant: "B", styles: { width: 400, height: 300 } });
     const f = join(designDir(), "feedback.json");
     writeFileSync(f, JSON.stringify({ next: 1, nextNote: 1, pins: [], notes: [], reviews: { A: { status: "accepted", at: "x" } } }));
     expect((new Designs(store, "user") as any).review).toBeUndefined();
@@ -1156,8 +1087,8 @@ describe("designs", () => {
 
   // S-47
   test("Build snapshots the designs; later edits leave the snapshot as approved", () => {
-    const ab = newId(call("spill_design_create_artboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } }));
-    call("spill_design_write_html", { spec: "S-1", target: ab, mode: "insert-children", html: "<p>Before</p>" });
+    const ab = newId(call("spill.design.createArtboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } }));
+    call("spill.design.writeHtml", { spec: "S-1", target: ab, mode: "insert-children", html: "<p>Before</p>" });
     const u = new Designs(store, "user");
     u.pin({ spec: "S-1", artboard: ab, x: 10, y: 20, text: "Bigger" });
     u.sendReview("S-1");
@@ -1171,8 +1102,8 @@ describe("designs", () => {
     const [ref] = new Designs(store).snapshots("S-1");
     expect(ref.seq).toBe(store.events().length - 1);
     expect(store.events()[ref.seq].detail).toMatch(/-> queued/);
-    call("spill_design_write_html", { spec: "S-1", target: ab, mode: "insert-children", html: "<p>After</p>" });
-    call("spill_design_reply", { spec: "S-1", pin: 1, resolve: true });
+    call("spill.design.writeHtml", { spec: "S-1", target: ab, mode: "insert-children", html: "<p>After</p>" });
+    call("spill.design.reply", { spec: "S-1", pin: 1, resolve: true });
     const snap = new Designs(store).readSnapshot(ref.hash)!;
     expect(snap.artboards[0].html).toContain("Before");
     expect(snap.artboards[0].html).not.toContain("After");
@@ -1186,7 +1117,7 @@ describe("designs", () => {
   test("a spec without designs takes no snapshot; a text edit takes none either", () => {
     user.setStatus({ id: "S-1", status: "approved" });
     expect(new Designs(store).snapshots("S-1")).toHaveLength(0);
-    call("spill_design_create_artboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } });
+    call("spill.design.createArtboard", { spec: "S-1", title: "Home", styles: { width: 400, height: 300 } });
     claude.update({ id: "S-1", body: "y" });
     expect(new Designs(store).snapshots("S-1")).toHaveLength(0);
   });
@@ -1203,17 +1134,17 @@ describe("diagnostic log (S-54)", () => {
     expect(f.includes(".spill/")).toBe(false);
   });
 
-  test("a failed agent call is logged with the tool, cut arguments and error; spill_logs reads it", () => {
+  test("a failed agent call is logged with the tool, cut arguments and error; spill.logs reads it", () => {
     claude.draftSpec({ title: "a" });
-    expect(call("spill_set_status", { id: "S-1", status: "active", note: "x".repeat(500) }).result.isError).toBe(true);
+    expect(call("spill.setStatus", { id: "S-1", status: "active", note: "x".repeat(500) }).result.isError).toBe(true);
     const [e] = readLog(store);
     expect(e.source).toBe("agent");
-    expect(e.what).toBe("spill_set_status");
+    expect(e.what).toBe("setStatus");
     expect(e.card).toBe("S-1");
     expect(e.message).toContain("queued");
     expect(e.message).not.toContain("x".repeat(300));
-    expect(call("spill_logs", { level: "error" }).result.content[0].text).toContain("spill_set_status S-1");
-    expect(call("spill_logs", { level: "info" }).result.content[0].text).toBe("The log is empty.");
+    expect(call("spill.logs", { level: "error" }).result.content[0].text).toContain("setStatus S-1");
+    expect(call("spill.logs", { level: "info" }).result.content[0].text).toBe("The log is empty.");
   });
 
   test("keeps the newest entries under 2 MB", () => {
@@ -1245,10 +1176,10 @@ describe("a new project starts with the chat (S-67)", () => {
     (run(store, name, args) as any).result.content[0].text as string;
   beforeEach(() => rmSync(join(store.cardsDir, "SEC-1.md")));
 
-  test("a board with no cards and no message is blank, and spill_board says so", () => {
+  test("a board with no cards and no message is blank, and spill.board says so", () => {
     expect(user.blank()).toBe(true);
-    expect(call("spill_board")).toContain("Blank board: waiting for the user's first message");
-    expect(call("spill_board")).not.toMatch(/brief/i);
+    expect(call("spill.board")).toContain("Blank board: waiting for the user's first message");
+    expect(call("spill.board")).not.toMatch(/brief/i);
   });
 
   test("the first message is an ordinary message; the board stops being blank and asks Claude to build from it", () => {
@@ -1258,9 +1189,9 @@ describe("a new project starts with the chat (S-67)", () => {
     const [e] = claude.inbox();
     expect(e).toMatchObject({ actor: "user", action: "message", card: "-" });
     expect(e.detail).toBe(`A tide and berth planner for small marinas. [attached: ${f}]`);
-    expect(call("spill_board")).toContain("No cards yet: build the board from the user's first message");
+    expect(call("spill.board")).toContain("No cards yet: build the board from the user's first message");
     claude.draftSpec({ title: "Berth calendar" });
-    expect(call("spill_board")).not.toContain("No cards yet");
+    expect(call("spill.board")).not.toContain("No cards yet");
   });
 
   test("no brief API or tool text remains", async () => {
@@ -1289,37 +1220,61 @@ describe("check before drafting (S-61)", () => {
   const text = (name: string, args: object) => raw(name, args).result.content[0].text as string;
   const voice = "## Purpose\nRecord voice memos from the toolbar and transcribe them with Whisper into searchable notes.\n\n## Requirements\n1. Toolbar microphone records a memo.\n2. Whisper transcribes the recording.\n3. Transcripts are searchable notes.";
 
-  test("a draft without checked is refused, naming the rule", () => {
-    const r = raw("spill_draft_spec", { title: "X", section: "SEC-1" });
-    expect(r.result.isError).toBe(true);
-    expect(r.result.content[0].text).toContain("S-61");
-    expect(store.ids().filter((i) => i.startsWith("S-"))).toEqual([]);
-  });
+  const memo = { title: "Transcribe toolbar voice memos", section: "SEC-1", body: "## Purpose\nRecord memos from the toolbar microphone; Whisper transcribes them into searchable notes." };
+  const specs = () => store.ids().filter((i) => i.startsWith("S-"));
 
-  test("checked becomes the card's first comment", () => {
-    const out = text("spill_draft_spec", { title: "Y", section: "SEC-1", checked: "S-3 covers sorting, not filters" });
-    const id = out.match(/S-\d+/)![0];
-    expect(store.get(id).comments.trim().split("\n")[0]).toContain("Checked before drafting: S-3 covers sorting, not filters");
-  });
-
-  test("a draft that mostly matches an existing spec lists it", () => {
+  test("the first call creates nothing, lists the closest specs of any status with their purpose, and states the rule", () => {
     const old = claude.draftSpec({ title: "Voice memos with Whisper transcripts", section: "SEC-1", body: voice });
-    const out = text("spill_draft_spec", { title: "Transcribe toolbar voice memos", section: "SEC-1", checked: "none related", body: "## Purpose\nRecord memos from the toolbar microphone; Whisper transcribes them into searchable notes." });
-    expect(out).toContain("Similar specs:");
-    expect(out).toContain(old.id);
-    expect(out).toContain("update it instead and propose deleting this draft");
-  });
-
-  test("an unrelated draft lists nothing", () => {
-    claude.draftSpec({ title: "Voice memos with Whisper transcripts", section: "SEC-1", body: voice });
-    const out = text("spill_draft_spec", { title: "Dark mode color tokens", section: "SEC-1", checked: "none related", body: "## Purpose\nPalette tokens for the dark theme: background, surface, border and text colors." });
-    expect(out).not.toContain("Similar specs");
-  });
-
-  test("a batch with a draft missing checked runs nothing", () => {
-    const r = raw("spill_batch", { calls: [{ tool: "spill_focus", args: { clear: true } }, { tool: "spill_draft_spec", args: { title: "Z" } }] });
+    user.setStatus({ id: old.id, status: "rejected", note: "Not now" });
+    const r = raw("spill.draftSpec", memo);
     expect(r.result.isError).toBe(true);
-    expect(r.result.content[0].text).toContain("missing checked");
+    const out = r.result.content[0].text;
+    expect(out).toContain("Nothing was created");
+    expect(out).toContain(`${old.id} (rejected) Voice memos with Whisper transcripts\n   Record voice memos from the toolbar`);
+    expect(out).toContain(OVERLAP_RULE);
+    expect(specs()).toEqual([old.id]);
+  });
+
+  test("a spec is created once every listed spec has a reason; a missed one, a blanket answer or an excuse is refused", () => {
+    const a = claude.draftSpec({ title: "Voice memos with Whisper transcripts", section: "SEC-1", body: voice });
+    const b = claude.draftSpec({ title: "Toolbar microphone for voice memos", section: "SEC-1", body: voice });
+    const no = (checked: unknown) => {
+      const r = raw("spill.draftSpec", { ...memo, checked });
+      expect(r.result.isError).toBe(true);
+      expect(specs().length).toBe(2);
+      return r.result.content[0].text as string;
+    };
+    expect(no("none related")).toContain("does not answer for each");
+    expect(no({ [a.id]: "It has no microphone" })).toContain(`does not mention ${b.id}`);
+    for (const excuse of ["It is done", "The change is too large for it", "This is out of its scope", "already shipped"]) expect(no({ [a.id]: excuse, [b.id]: "Different topic" })).toContain("is no reason for a new spec");
+    expect(no({ [a.id]: "", [b.id]: "x" })).toContain("gives no reason");
+    expect(no({ [a.id]: "It is about what happens once a memo is closed" })).toContain(`does not mention ${b.id}`);
+    const out = text("spill.draftSpec", { ...memo, checked: { [a.id]: "It records, this one only transcribes", [b.id]: "It is about hardware" } });
+    const id = out.match(/S-\d+/)![0];
+    expect(store.get(id).comments).toContain(`Checked before drafting: ${a.id}: It records, this one only transcribes`);
+    expect(store.get(id).comments).toContain(`${b.id}: It is about hardware`);
+  });
+
+  test("with nothing close, the reply says so and one confirmation is enough", () => {
+    claude.draftSpec({ title: "Voice memos with Whisper transcripts", section: "SEC-1", body: voice });
+    const dark = { title: "Dark mode color tokens", section: "SEC-1", body: "## Purpose\nPalette tokens for the dark theme: background, surface, border and text colors." };
+    const headings = "\n\n## Requirements\n1. One\n\n## Out of scope\n- x\n\n## Acceptance checks\n- y";
+    claude.draftSpec({ title: "Export", section: "SEC-1", body: `## Purpose\nx${headings}` });
+    dark.body += headings;
+    expect(text("spill.draftSpec", dark)).toContain("No spec on the board is close to it");
+    expect(specs().length).toBe(2);
+    expect(text("spill.draftSpec", { ...dark, checked: "none related" })).toContain("Created");
+  });
+
+  test("the rule reads the same everywhere, and nothing offers a new spec because the old one is done or the change is large", () => {
+    const flat = (s: string) => s.replace(/\s+/g, " ");
+    const read = (f: string) => flat(readFileSync(join(import.meta.dir, "..", f), "utf8"));
+    const rule = /overlaps an existing spec, or is on the same topic, it is an update to that spec, whatever its status/;
+    for (const s of [functionHelp("draftSpec")!, read(".spill/SPILL.md"), read("CLAUDE.md")]) {
+      expect(flat(s)).toMatch(rule);
+      expect(flat(s)).not.toMatch(/too big for|only when none fits/);
+    }
+    expect(functionHelp("proposeReplace")).not.toContain("too big for it");
   });
 });
 
@@ -1330,14 +1285,14 @@ describe("one-message setup (S-62)", () => {
 
   test("an empty folder gets every file, and a second run changes nothing", () => {
     const r = root();
-    expect(setupFiles(r).length).toBe(3);
+    expect(setupFiles(r, r).length).toBe(3);
     expect(existsSync(join(r, ".mcp.json"))).toBe(false);
     const s = new Store(join(r, ".spill"));
     expect(s.config().project).toBe(r.split("/").pop()!);
     expect(new Board(s, "claude").blank()).toBe(true);
     const before = files(r);
     expect(before[2]).toContain("spill help");
-    expect(setupFiles(r)).toEqual([]);
+    expect(setupFiles(r, r)).toEqual([]);
     expect(files(r)).toEqual(before);
     mkdirSync(join(r, "src"));
     expect(setupRoot(join(r, "src"))).toBe(r);
@@ -1347,128 +1302,40 @@ describe("one-message setup (S-62)", () => {
     const r = root();
     writeFileSync(join(r, ".mcp.json"), JSON.stringify({ mcpServers: { other: { command: "x" }, spill: { command: "spill", args: ["mcp"] } }, keep: 1 }));
     writeFileSync(join(r, "AGENTS.md"), "# Mine\nRules.");
-    expect(setupFiles(r).join()).toContain("Removed the old spill entry from .mcp.json");
+    expect(setupFiles(r, r).join()).toContain("Removed the old spill entry from .mcp.json");
     const m = JSON.parse(readFileSync(join(r, ".mcp.json"), "utf8"));
     expect(m.keep).toBe(1);
     expect(m.mcpServers.other).toEqual({ command: "x" });
     expect(m.mcpServers.spill).toBeUndefined();
-    expect(setupFiles(r).join()).not.toContain(".mcp.json");
+    expect(setupFiles(r, r).join()).not.toContain(".mcp.json");
     expect(readFileSync(join(r, "AGENTS.md"), "utf8")).toStartWith("# Mine\nRules.\n\n## Specs live in Spill");
     expect(existsSync(join(r, "CLAUDE.md"))).toBe(false);
     // A file that is not valid JSON is left alone.
     const bad = root();
     writeFileSync(join(bad, ".mcp.json"), "{ // mine\n}");
-    expect(setupFiles(bad).join()).not.toContain(".mcp.json");
+    expect(setupFiles(bad, bad).join()).not.toContain(".mcp.json");
     expect(readFileSync(join(bad, ".mcp.json"), "utf8")).toBe("{ // mine\n}");
   });
 
-  test("spill setup says what to do next: the inbox, and how to have Spill run an agent", () => {
+  test("spill setup says what to do next: the inbox, and how an agent connects", () => {
     const r = root();
-    const p = Bun.spawnSync([process.execPath, CLI, "setup", "--no-open"], { cwd: r, env: process.env });
+    const p = Bun.spawnSync([process.execPath, CLI, "setup", "--no-open"], { cwd: r, env: { ...process.env, HOME: r } });
     const out = p.stdout.toString();
     expect(p.exitCode).toBe(0);
     expect(out).toContain("Spill does not run this session");
-    expect(out).toContain("spill agent add");
+    expect(out).toContain("spill agent connect --name NAME");
     expect(out).not.toContain("spill wait");
     expect(out).toContain("Never ask the user to start a new session");
     expect(setupNext(true, { SPILL_AGENT: "claude" })).toContain("Spill runs you (agent claude)");
   });
 
-  test("spill call runs a tool as the agent, refuses what the server refuses, and reads stdin", async () => {
-    const id = claude.draftSpec({ title: "Call", section: "SEC-1" }).id;
-    expect((await callTool(store, "spill_comment", [JSON.stringify({ id, text: "From the shell" })])).ok).toBe(true);
-    expect(store.events().at(-1)).toMatchObject({ actor: "claude", action: "comment", card: id });
-    const no = await callTool(store, "spill_set_status", [JSON.stringify({ id, status: "queued" })]);
-    expect(no.ok).toBe(false);
-    expect(store.get(id).status).toBe("draft");
-    expect((await callTool(store, "spill_nope", ["{}"])).text).toContain("No tool spill_nope");
-    expect((await callTool(store, "spill_get", ["{oops"])).text).toContain("not valid JSON");
-    expect((await callTool(store, undefined)).text).toContain("spill_section");
-    const sh = (args: string[], stdin: string) => Bun.spawnSync([process.execPath, CLI, "call", ...args], { cwd: join(dir, ".."), env: process.env, stdin: Buffer.from(stdin) });
-    const quoted = JSON.stringify({ id, text: "It's \"quoted\"" });
-    expect(sh(["spill_comment", "-"], quoted).exitCode).toBe(0);
-    expect(sh(["spill_comment"], quoted).exitCode).toBe(0);
-    expect(store.get(id).comments.match(/It's "quoted"/g)?.length).toBe(2);
-    expect(sh(["spill_set_status", "-"], JSON.stringify({ id, status: "queued" })).exitCode).toBe(1);
-  });
-
-  test("spill_section creates the next section and logs it", async () => {
-    const r = await callTool(store, "spill_section", [JSON.stringify({ title: "Booking", body: "Lessons and slots." })]);
+  test("spill.section creates the next section and logs it", async () => {
+    const r = runTool(store, "spill.section", [{ title: "Booking", body: "Lessons and slots." }]);
     expect(r.text).toContain("Created SEC-2");
     expect(store.get("SEC-2")).toMatchObject({ kind: "section", title: "Booking", status: "open" });
     expect(store.events().at(-1)).toMatchObject({ actor: "claude", action: "section", card: "SEC-2", detail: "Booking" });
     expect(claude.draftSpec({ title: "Slots", section: "SEC-2" }).section).toBe("SEC-2");
   });
-});
-
-describe("the spill CLI is how agents reach Spill (S-70)", () => {
-  const CLI = join(import.meta.dir, "..", "src", "cli.ts");
-  const sh = (args: string[], stdin = "") => {
-    const env = { ...process.env };
-    for (const k of Object.keys(env)) if (k.startsWith("CLAUDE_CODE_") || k === "CLAUDE_PID") delete env[k];
-    const r = Bun.spawnSync([process.execPath, CLI, ...args], { cwd: join(dir, ".."), env, stdin: Buffer.from(stdin) });
-    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
-  };
-
-  test("flags are typed by the tool's schema", () => {
-    const t = (n: string) => findTool(n)!;
-    expect(parseFlags(t("spill_set_status"), ["--id", "S-3", "--status=active"])).toEqual({ id: "S-3", status: "active" });
-    expect(parseFlags(t("spill_progress"), ["--id", "S-3", "--done", "3,4", "--done", "5"])).toEqual({ id: "S-3", done: [3, 4, 5] });
-    expect(parseFlags(t("spill_focus"), ["--discussing", "S-1,Q-2", "--clear"])).toEqual({ discussing: ["S-1", "Q-2"], clear: true });
-    expect(parseFlags(t("spill_checks"), ["--id", "S-1", "--results", '[{"name":"a","pass":true}]'])).toEqual({ id: "S-1", results: [{ name: "a", pass: true }] });
-    expect(parseFlags(t("spill_design_delete"), ["--spec", "S-1", "--node-ids", "n-1,n-2"])).toEqual({ spec: "S-1", nodeIds: ["n-1", "n-2"] });
-    expect(() => parseFlags(t("spill_comment"), ["--nope", "x"])).toThrow("spill_comment has no --nope. It takes: --id, --text");
-    expect(() => parseFlags(t("spill_comment"), ["--id"])).toThrow("--id needs a value");
-    expect(() => parseFlags(t("spill_progress"), ["--done", "x"])).toThrow("takes a number");
-  });
-
-  test("help lists the tools and says what one takes", () => {
-    expect(toolList()).toContain("spill_checks");
-    const h = toolHelp("checks");
-    expect(h).toStartWith("spill call spill_checks");
-    expect(h).toContain("--id <string>  (required)");
-    expect(h).toContain("--results <object list>");
-    expect(() => toolHelp("spill_nope")).toThrow("No tool spill_nope");
-    expect(sh(["help", "spill_get"]).out).toContain("--id <string>  (required)");
-    expect(sh(["call", "spill_get", "--help"]).out).toContain("--id <string>  (required)");
-    expect(sh(["help", "tools"]).out).toContain("spill_batch");
-  });
-
-  test("a missing required argument fails with its flag, on stderr, with a non-zero exit", () => {
-    const id = claude.draftSpec({ title: "a" }).id;
-    expect(runTool(store, "spill_set_status", { id })).toMatchObject({ ok: false });
-    expect(runTool(store, "spill_set_status", { id }).text).toStartWith("spill_set_status needs --status (see `spill help spill_set_status`)");
-    const r = sh(["call", "spill_set_status", "--id", id]);
-    expect(r.code).toBe(1);
-    expect(r.err).toContain("needs --status");
-    expect(r.out).toBe("");
-    const ok = sh(["call", "spill_comment", "--id", id, "--text", "It's fine"]);
-    expect(ok.code).toBe(0);
-    expect(store.get(id).comments).toContain("It's fine");
-    expect(sh(["call", "spill_batch", "-"], JSON.stringify({ calls: [{ tool: "spill_comment", args: { id, text: "batched" } }] })).code).toBe(0);
-    expect(store.get(id).comments).toContain("batched");
-  });
-
-  test("a design is drawn and screenshotted through spill, the image saved as a PNG", () => {
-    const id = claude.draftSpec({ title: "a" }).id;
-    const ab = sh(["call", "spill_design_create_artboard", "--spec", id, "--title", "Home", "--styles", '{"width":200,"height":100,"background":"#fff"}']);
-    expect(ab.code).toBe(0);
-    const node = ab.out.match(/ab-\d+/)![0];
-    expect(sh(["call", "spill_design_write_html", "--spec", id, "--target", node, "--mode", "insert-children", "--html", "<div style=\"width:50px;height:50px;background:#000\"></div>"]).code).toBe(0);
-    const shot = sh(["call", "spill_design_screenshot", "--spec", id, "--node", node]);
-    expect(shot.code).toBe(0);
-    const png = shot.out.match(/Image saved to (\S+\.png)/)![1];
-    expect(readFileSync(png).subarray(1, 4).toString()).toBe("PNG");
-  });
-});
-
-test("spill call TOOL @file reads the arguments from a JSON file (S-70)", async () => {
-  const id = claude.draftSpec({ title: "a" }).id;
-  const f = join(dir, "..", "args.json");
-  writeFileSync(f, JSON.stringify({ calls: [{ tool: "spill_comment", args: { id, text: "from a file" } }] }));
-  expect((await callTool(store, "spill_batch", [`@${f}`])).ok).toBe(true);
-  expect(store.get(id).comments).toContain("from a file");
-  expect((await callTool(store, "spill_batch", ["@/nope.json"])).text).toBe("No such file: /nope.json");
 });
 
 describe("no board server: the board over a pipe (S-71)", () => {
@@ -1556,7 +1423,7 @@ describe("connected agents (S-74)", () => {
     expect(() => a.setDefault("nope")).toThrow("No agent named nope");
     a.remove("local");
     expect(a.appDefault()).toBe("claude");
-    expect(() => a.add("bad name", ["x"])).toThrow();
+    expect(() => a.add("bad/name", ["x"])).toThrow();
     expect(() => a.add("empty", [])).toThrow("Give the command");
   });
 
@@ -1575,9 +1442,16 @@ describe("connected agents (S-74)", () => {
     expect(() => setProjectDefault(store, "nope", a)).toThrow("connect it first");
   });
 
-  test("S-39 v2: Settings splits a typed command and keeps the build limit at 1 to 3", () => {
-    expect(splitCommand(`opencode run -m "ollama/qwen 3" 'a b'`)).toEqual(["opencode", "run", "-m", "ollama/qwen 3", "a b"]);
-    expect(splitCommand("  ")).toEqual([]);
+  test("S-39 v3: the page cannot add, test, remove or reorder agents", async () => {
+    const b = boardHandler(store);
+    for (const action of ["add", "test", "remove", "default", "leave"]) {
+      const r = await b.handle(new Request("spill://localhost/api/agents", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, name: "Muse", command: "muse" }) }));
+      expect(`${action} ${r.status}`).toBe(`${action} 400`);
+    }
+    b.close();
+  });
+
+  test("S-39 v2: the build limit stays at 1 to 3", () => {
     expect(parallelLimit(store)).toBe(3);
     setParallelLimit(store, 2);
     expect(parallelLimit(store)).toBe(2);
@@ -1618,7 +1492,7 @@ describe("connect any agent by pasting the board's line (S-73)", () => {
     const a = list();
     a.add("runner", ["x"]);
     const j = a.join("claude-code", root());
-    expect(a.joinedTo(root()).map((x) => x.name)).toEqual(["claude-code"]);
+    expect(a.joinedTo(root()).map((x) => x.name)).toEqual(["Claude Code"]);
     expect(a.joinedTo("/elsewhere")).toEqual([]);
     a.touch(root(), new Date(Date.parse(j.seen) + 30_000));
     expect(a.joinedTo(root())[0].seen).toBe(j.seen);
@@ -1628,28 +1502,16 @@ describe("connect any agent by pasting the board's line (S-73)", () => {
     a.add("second", ["y"]);
     expect(a.joinedTo(root()).length).toBe(1);
     expect(a.list().map((x) => x.name)).toEqual(["runner", "second"]);
-    a.leave("claude-code", root());
+    a.leave("Claude Code", root());
     expect(a.joinedTo(root())).toEqual([]);
-    expect(() => a.join("bad name", root())).toThrow();
+    expect(() => a.join("bad/name", root())).toThrow();
   });
 
   test("the connect line names spill agent connect and the board's folder", () => {
-    expect(connectLine(root())).toBe(`Connect to my Spill board: run \`spill agent connect ${root()}\` and follow what it prints.`);
+    expect(connectLine(root())).toBe(`Connect to my Spill board: run \`spill agent connect ${root()} --name NAME\`, with your real name as NAME (the agent or model you are, never a made-up one), and follow what it prints.`);
     expect(connectLine(join(homedir(), "Developer", "Harbor light"))).toContain("agent connect '~/Developer/Harbor light'");
   });
 
-  test("connecting gives the instructions, the board and the first message in one reply", async () => {
-    writeFileSync(join(dir, "SPILL.md"), "# Using Spill in this project\nRULES-MARKER\n");
-    new Board(store, "user").message("A tide clock for surfers");
-    const t = await connectText(store, "codex");
-    expect(t).toContain("Connected as codex");
-    expect(t).toContain("RULES-MARKER");
-    expect(t).toContain("===== The board (spill_board) =====");
-    expect(t).toContain("A tide clock for surfers");
-    // The message comes before the long instructions, and the inbox is left for the agent's own call.
-    expect(t.indexOf("A tide clock for surfers")).toBeLessThan(t.indexOf("RULES-MARKER"));
-    expect((await callTool(store, "spill_inbox")).text).toContain("A tide clock for surfers");
-  });
 });
 
 describe("Spill runs the agent (S-75)", () => {
@@ -1676,7 +1538,7 @@ describe("Spill runs the agent (S-75)", () => {
     user.build({ id: s.id });
     const p = workPrompt(store, store.unread());
     expect(p).toContain(`${s.id} queued "Greeting"`);
-    expect(p).toContain("spill_inbox");
+    expect(p).toContain("spill.inbox");
     expect(p).toContain("Never wait or poll");
   });
 
@@ -1860,7 +1722,7 @@ describe("Spill runs the agent (S-75)", () => {
 
   test("the inbox's first line says whether Spill runs this agent", () => {
     expect(inboxLine({ SPILL_AGENT: "claude" })).toContain("Spill runs you (agent claude)");
-    expect(inboxLine({})).toContain("call spill_inbox before each step");
+    expect(inboxLine({})).toContain("call spill.inbox before each step");
   });
 });
 
@@ -2113,4 +1975,114 @@ describe("versions and updates (S-69)", () => {
       srv.stop(true);
     }
   });
+});
+
+// S-75 v2: waking an agent Spill did not start.
+describe("wake engine", () => {
+  const msg = { agent: "Muse", board: "/tmp/a b", id: "w1", message: 'S-1 "$(touch /tmp/no)"' };
+  test("a wake command gets its four variables, and only exit 0 is taken", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "spill-wake-"));
+    const out = join(dir, "out");
+    const sh = (s: string) => ["/bin/sh", "-c", s, "sh", out];
+    expect(await runWakeCommand(sh('printf "%s|%s|%s|%s" "$SPILL_AGENT" "$SPILL_BOARD" "$SPILL_WAKE_ID" "$SPILL_MESSAGE" > "$1"'), msg)).toEqual({ taken: true });
+    expect(readFileSync(out, "utf8")).toBe(`Muse|/tmp/a b|w1|${msg.message}`);
+    expect(await runWakeCommand(sh("echo not installed >&2; exit 3"), msg)).toEqual({ taken: false, error: "the wake command ended with exit code 3: not installed" });
+    expect(await runWakeCommand(["/no/such/agent"], msg)).toEqual({ taken: false, error: "/no/such/agent was not found" });
+    expect(await runWakeCommand(sh("sleep 20"), msg, 200)).toEqual({ taken: false, error: "the wake command did not finish in 0.2 seconds" });
+    // An app the command starts keeps running and does not hold the wake up.
+    const t0 = Date.now();
+    expect(await runWakeCommand(sh("sleep 3 & exit 0"), msg)).toEqual({ taken: true });
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
+  test("a changed command has to be allowed again", () => {
+    expect(wakeAllowed({ kind: "command", command: ["a"] })).toBe(false);
+    expect(wakeAllowed({ kind: "command", command: ["a"], allowed: ["a"] })).toBe(true);
+    expect(wakeAllowed({ kind: "command", command: ["a", "b"], allowed: ["a"] })).toBe(false);
+    expect(wakeAllowed({ kind: "listener" })).toBe(true);
+  });
+  test("a wake message lists at most five actions", () => {
+    const acts = Array.from({ length: 7 }, (_, i) => ({ card: `S-${i}`, action: "build", title: "A\nB" }));
+    const lines = wakeText("/p", acts, "spill inbox").split("\n");
+    expect(lines.length).toBe(8);
+    expect(lines[1]).toBe("S-0  build  A B");
+    expect(lines[6]).toBe("and 2 more");
+  });
+  test("a round trip code works once, for its own agent", () => {
+    const c = new WakeCodes();
+    const code = c.issue("Muse");
+    expect(c.answer("Claude", code)).toBe(false);
+    expect(c.answer("Muse", "")).toBe(false);
+    expect(c.answer("muse", code)).toBe(true);
+    expect(c.answer("Muse", code)).toBe(false);
+  });
+  test("an action wakes one agent", () => {
+    const n = ["Claude", "Muse", "Muse 2"];
+    expect(wakeWho(n, { text: "Muse, check this", fallback: "Claude" })).toBe("Muse");
+    expect(wakeWho(n, { text: "muse 2: check this", fallback: "Claude" })).toBe("Muse 2");
+    expect(wakeWho(n, { text: "Muse is slow", fallback: "Claude" })).toBe("Claude");
+    expect(wakeWho(n, { assigned: "Muse", text: "Claude, look" })).toBe("Muse");
+    expect(wakeWho(n, { fallback: "gone" })).toBeUndefined();
+  });
+  test("a burst is one wake, unheard wakes are retried, then given up", async () => {
+    const sent: number[] = [];
+    const lost: [string, number][] = [];
+    const q = new WakeQueue(async (a) => (sent.push(a.length), { taken: false, error: "no" }), (e, n) => lost.push([e, n]), { gather: 20, retry: [20, 20, 20] });
+    const act = { card: "S-1", action: "comment", title: "T" };
+    q.add(act), q.add(act), q.add(act);
+    await Bun.sleep(300);
+    expect(sent).toEqual([3, 3, 3, 3]);
+    expect(lost).toEqual([["no", 3]]);
+    q.add(act);
+    await Bun.sleep(30);
+    q.heard();
+    await Bun.sleep(100);
+    expect(sent.length).toBe(5);
+    expect(lost.length).toBe(1);
+  });
+  test("an action taken while a wake is read still gets its own wake", async () => {
+    const sent: number[] = [];
+    const act = { card: "S-1", action: "comment", title: "T" };
+    const q = new WakeQueue(async (a) => (sent.push(a.length), await Bun.sleep(40), { taken: true }), () => {}, { gather: 10, retry: [500] });
+    q.add(act);
+    await Bun.sleep(25);
+    q.heard();
+    q.add(act);
+    await Bun.sleep(100);
+    q.close();
+    expect(sent).toEqual([1, 1]);
+  });
+});
+
+describe("Spill's own notifications (S-1 v2)", () => {
+  const read = (d: string) => readdirSync(d).filter((f) => /\.(ts|rs)$/.test(f)).map((f) => readFileSync(join(d, f), "utf8")).join("\n");
+
+  test("nothing in the app or the board runs AppleScript", () => {
+    const repo = join(import.meta.dir, "..");
+    for (const d of ["src", "ui", join("src-tauri", "src")]) expect(read(join(repo, d))).not.toContain("osascript");
+  });
+
+  test("the board hands a notification to the app, only for a spec, and sends none without the app", async () => {
+    const root = mkdtempSync(join(tmpdir(), "spill-notify-"));
+    mkdirSync(join(root, ".spill", "cards"), { recursive: true });
+    writeFileSync(join(root, ".spill", "config.json"), JSON.stringify({ project: "Tides" }));
+    const b = boardHandler(new Store(join(root, ".spill")));
+    const post = (body: unknown) => b.handle(new Request("spill://localhost/api/notify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+    expect((await post({ id: "x\ty", title: "S-1 added" })).status).toBe(400);
+    // No app has this board open.
+    expect(await (await post({ id: "S-1", title: "S-1 added", body: "Tides" })).json()).toEqual({ ok: true, sent: false });
+    b.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+test("the app's own ~/.spill is not a board: a folder under it has none", () => {
+  const home = mkdtempSync(join(tmpdir(), "spill-home-"));
+  mkdirSync(join(home, ".spill"));
+  writeFileSync(join(home, ".spill", "agents.json"), "{}");
+  mkdirSync(join(home, "notes", "2026"), { recursive: true });
+  expect(() => findSpillDir(join(home, "notes"))).toThrow("No .spill folder found");
+  mkdirSync(join(home, "notes", ".spill"));
+  writeFileSync(join(home, "notes", ".spill", "config.json"), "{}");
+  expect(findSpillDir(join(home, "notes", "2026"))).toBe(join(home, "notes", ".spill"));
+  rmSync(home, { recursive: true, force: true });
 });

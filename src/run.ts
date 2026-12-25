@@ -6,12 +6,14 @@
 // about a spec goes to the agent the spec was given to, the rest to the default agent, and
 // assignments, tasks and task results go to the agent they name.
 import type { Subprocess } from "bun";
+import { CODE_EXAMPLE } from "./code";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type Agent, Agents, agentFor, parallelLimit, streamMessage } from "./agents";
 import { writeLog } from "./log";
-import type { Card, SpillEvent, Store } from "./store";
+import { type Card, type SpillEvent, type Store, currentAgent } from "./store";
 import { pidAlive } from "./wake";
+import type { Waker } from "./waker";
 
 export type AgentState = "working" | "waiting" | "idle" | "failed";
 export interface AgentStatus {
@@ -54,8 +56,9 @@ const activeOf = (store: Store, agent: string, isDefault: boolean): Card | undef
   store.all().find((c) => c.kind === "spec" && c.status === "active" && (c.agent === agent || (!c.agent && isDefault)));
 
 // S-76 req 2: who else the agent can hand work to. Information for the agent; Spill acts on none of it.
-export function agentsLine(store: Store, agents = new Agents(), me = process.env.SPILL_AGENT): string {
-  const all = agents.list();
+export function agentsLine(store: Store, agents = new Agents(), me = currentAgent()): string {
+  const joined = agents.joinedTo(dirname(store.dir)).filter((j) => !agents.get(j.name));
+  const all: Pick<Agent, "name" | "state">[] = [...agents.list(), ...joined];
   if (!all.length) return "No agents are connected. The user connects them with spill agent add.";
   const st = readStatuses(store);
   const lines = all.map((a) => {
@@ -77,11 +80,11 @@ export function agentsLine(store: Store, agents = new Agents(), me = process.env
     .sort((a, b) => (queuedAt.get(a.id) ?? -1) - (queuedAt.get(b.id) ?? -1));
   const limit = parallelLimit(store);
   const room = `Building ${building.length} of up to ${limit} at once${building.length ? ` (${building.map((c) => `${c.id}${c.agent ? ` by ${c.agent}` : ""}`).join(", ")})` : ""}.${queued.length && building.length < limit ? ` Queued and unassigned, in Build order: ${queued.map((c) => c.id).join(", ")}; you may give up to ${limit - building.length} of them to idle agents.` : ""}`;
-  return `Connected agents:\n${lines.join("\n")}\n${room}\nGive one a spec with spill_assign, or a smaller task with spill_task.`;
+  return `Connected agents:\n${lines.join("\n")}\n${room}\nGive one a spec with spill.assign, or a smaller task with spill.task.`;
 }
 
 // The work, in words: what happened (ids, actions and titles; never the text of an answer), and
-// where to read it. The agent reads the details with spill_inbox.
+// where to read it. The agent reads the details with spill.inbox.
 export function workPrompt(store: Store, events: SpillEvent[], agents?: Agents, me?: string): string {
   const project = store.config().project || "this board";
   const title = (id: string) => (id && id !== "-" && store.has(id) ? ` "${store.get(id).title.slice(0, 60)}"` : "");
@@ -93,8 +96,8 @@ export function workPrompt(store: Store, events: SpillEvent[], agents?: Agents, 
   return [
     `Spill (${project}): there is work for you on the board.`,
     ...lines,
-    ...(tasks.length ? ["Your tasks (report each with spill_task_done --id T-n --result ...):", ...tasks.map((t) => `- ${t.id} from ${t.from}, under ${t.spec}: ${t.text}`)] : []),
-    `Call spill_inbox and act on it (run \`spill call spill_inbox\` in ${dirname(store.dir)}). Follow .spill/SPILL.md.`,
+    ...(tasks.length ? ["Your tasks (report each with spill.taskDone(\"T-n\", \"result\")):", ...tasks.map((t) => `- ${t.id} from ${t.from}, under ${t.spec}: ${t.text}`)] : []),
+    `Read it and act on it: work in ${dirname(store.dir)}. ${CODE_EXAMPLE}\nFollow .spill/SPILL.md; \`spill help\` lists the functions.`,
     ...(agents && agents.list().length > 1 ? [agentsLine(store, agents, me)] : []),
     "Spill gives you your work: when you finish, or need the user, end your turn. Never wait or poll.",
   ].join("\n");
@@ -130,7 +133,7 @@ export class Runner {
 
   constructor(
     private store: Store,
-    private opts: { agents?: Agents; spawn?: Spawn; gatherMs?: number; now?: () => number; onChange?: () => void } = {},
+    private opts: { agents?: Agents; spawn?: Spawn; waker?: Waker; gatherMs?: number; now?: () => number; onChange?: () => void } = {},
   ) {}
 
   private get agents() {
@@ -158,6 +161,7 @@ export class Runner {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     for (const name of this.slots.keys()) this.kill(name);
+    this.opts.waker?.close();
     const file = join(this.store.dir, "agent.lock");
     if (existsSync(file) && readFileSync(file, "utf8").trim() === String(process.pid)) rmSync(file);
   }
@@ -212,6 +216,7 @@ export class Runner {
   async poke(): Promise<void> {
     if (!this.owns()) return;
     const events = this.store.events();
+    this.opts.waker?.poke(events);
     const started: Promise<void>[] = [];
     for (const agent of this.agents.list()) {
       const s = this.slot(agent.name);

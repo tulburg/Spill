@@ -1,4 +1,4 @@
-// S-34: a diff between two versions of a spec's text. Shared by the board (spill_get's summary) and
+// S-34: a diff between two versions of a spec's text. Shared by the board (spill.get's summary) and
 // the app (the diff view). Specs are short, so plain LCS tables are fine.
 // Lines are compared without their list numbers, so renumbering is not a change. In each run of
 // changed lines, a removed and an added line that keep about half their words become one "mod" line

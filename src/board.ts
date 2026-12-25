@@ -1,4 +1,5 @@
-import { Agents, agentFor, parallelLimit } from "./agents";
+import { dirname } from "node:path";
+import { Agents, defaultReader, parallelLimit } from "./agents";
 import { type Task, currentAgent } from "./store";
 import { Designs } from "./designs";
 import { type DiffLine, lineDiff } from "./diff";
@@ -35,7 +36,7 @@ function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-// All board operations. Agents reach these through `spill call`, the user through the app and the CLI.
+// All board operations. Agents reach these through `spill code`, the user through the app and the CLI.
 export class Board {
   constructor(
     readonly store: Store,
@@ -44,7 +45,7 @@ export class Board {
 
   private who(): string {
     // S-76: an agent Spill runs signs with its own name.
-    return this.actor === "user" ? "User" : (currentAgent() ?? "Claude");
+    return this.actor === "user" ? "User" : (currentAgent() ?? "Agent");
   }
 
   private addComment(card: Card, text: string, who = this.who()): void {
@@ -102,6 +103,9 @@ export class Board {
       if (args.multi) throw new Error("A design question takes one answer");
       body = this.signOffBody(args.blocks[0], body);
     }
+    // S-70 req 12: everything it names is checked first, so a failed call takes no number.
+    for (const s of args.blocks ?? []) this.store.get(s);
+    this.checkSection(args.section);
     const q = this.create("question", args.title, body, "open", args.section);
     if (args.multi) q.select = "multi";
     if (args.design) q.design = true;
@@ -128,6 +132,8 @@ export class Board {
     // S-35: a branched spec follows a done spec and sits next to it, in its section.
     const followed = args.follows ? this.store.get(args.follows) : undefined;
     if (followed && (followed.kind !== "spec" || followed.status !== "done")) throw new Error(`${followed.id} is ${followed.status}; a spec can follow only a done spec`);
+    for (const d of args.depends_on ?? []) this.store.get(d);
+    this.checkSection(args.section);
     const s = this.create("spec", args.title, args.body ?? "", "draft", args.section ?? followed?.section);
     for (const d of args.depends_on ?? []) {
       this.store.get(d);
@@ -171,9 +177,9 @@ export class Board {
       if (card.kind === "spec" && card.body.trim() !== before.trim()) {
         if (!this.store.versions(card.id).length) {
           const born = this.store.events().find((e) => e.card === card.id);
-          this.store.addVersion(card.id, { at: born?.at ?? new Date(0).toISOString(), actor: born?.actor ?? this.actor, body: before, seq: born ? this.store.events().indexOf(born) + 1 : 0 });
+          this.store.addVersion(card.id, { at: born?.at ?? new Date(0).toISOString(), actor: born?.actor ?? this.actor, ...(born?.agent ? { agent: born.agent } : {}), body: before, seq: born ? this.store.events().indexOf(born) + 1 : 0 });
         }
-        this.store.addVersion(card.id, { at: new Date().toISOString(), actor: this.actor, body: card.body, seq: this.store.events().length });
+        this.store.addVersion(card.id, { at: new Date().toISOString(), actor: this.actor, ...(this.actor === "claude" && currentAgent() ? { agent: currentAgent() } : {}), body: card.body, seq: this.store.events().length });
       }
     }
     if (args.section !== undefined) {
@@ -217,7 +223,7 @@ export class Board {
     if (args.status === "replaced") {
       if (card.status !== "done") throw new Error(`${card.id} is ${card.status}; only a done spec can be replaced`);
       replacedBy = this.confirmedReplacement(card);
-      if (!replacedBy) throw new Error(`${card.id} has no confirmed replacement. Propose it with spill_propose_replace and wait for the user to pick A`);
+      if (!replacedBy) throw new Error(`${card.id} has no confirmed replacement. Propose it with spill.proposeReplace and wait for the user to pick A`);
     }
     // S-21: a spec with open questions cannot be approved.
     if (args.status === "approved" && card.kind === "spec") {
@@ -413,7 +419,7 @@ export class Board {
 
   // S-35 / D-20: the files Claude touched building a spec. Recording a path again updates its change.
   recordFiles(args: { id: string; files: FileEntry[] }): FileEntry[] {
-    if (this.actor !== "claude") throw new Error("Only Claude records files");
+    if (this.actor !== "claude") throw new Error("Only agents record files");
     const card = this.store.get(args.id);
     if (card.kind !== "spec") throw new Error(`${card.id} is not a spec`);
     if (!args.files?.length) throw new Error("List at least one file");
@@ -443,7 +449,7 @@ export class Board {
     if (old.kind !== "spec" || old.status !== "done") throw new Error(`${old.id} is ${old.status}; only a done spec can be replaced`);
     if (by.kind !== "spec" || by.id === old.id) throw new Error(`${by.id} must be another spec`);
     const files = this.files(old.id).filter((f) => f.change !== "removed");
-    const list = files.length ? files.map((f) => `- \`${f.path}\``).join("\n") : `(${old.id} has no Files list; Claude finds its code before removing it)`;
+    const list = files.length ? files.map((f) => `- \`${f.path}\``).join("\n") : `(${old.id} has no Files list; the agent finds its code before removing it)`;
     const body = [
       `${args.reason?.trim() ? `${args.reason.trim()} ` : ""}${by.id} "${by.title}" replaces ${old.id} "${old.title}". These files from ${old.id} would be removed or reverted:`,
       list,
@@ -477,7 +483,7 @@ export class Board {
     if (!reason) throw new Error("Say why the card should be deleted");
     const free = card.kind === "spec" ? ["draft", "discussing"].includes(card.status) : card.kind === "question" && ["open", "dropped"].includes(card.status);
     if (!free) {
-      if (card.kind === "spec" && ["approved", "rejected"].includes(card.status)) throw new Error(`${card.id} is ${card.status}; the user decides: propose it with spill_propose_delete`);
+      if (card.kind === "spec" && ["approved", "rejected"].includes(card.status)) throw new Error(`${card.id} is ${card.status}; the user decides: propose it with spill.proposeDelete`);
       this.checkDeletable(card);
       throw new Error(`${card.id} is a ${card.kind}; only draft or discussing specs and open or dropped questions can be deleted`);
     }
@@ -485,7 +491,7 @@ export class Board {
   }
 
   private checkDeletable(card: Card, queuedOk = false): void {
-    if (card.kind === "spec" && card.status === "done") throw new Error(`${card.id} is done; propose replacing it with spill_propose_replace instead`);
+    if (card.kind === "spec" && card.status === "done") throw new Error(`${card.id} is done; propose replacing it with spill.proposeReplace instead`);
     // S-53 v2 req 10: picking A is the user's own say, so a spec queued since the question still goes.
     if (queuedOk && card.kind === "spec" && card.status === "queued") return;
     if (!DELETABLE[card.kind]?.includes(card.status))
@@ -673,11 +679,11 @@ export class Board {
 
   inbox() {
     const me = currentAgent();
-    return this.store.takeInbox(me, me ? agentFor(this.store, undefined, new Agents())?.name : undefined);
+    return this.store.takeInbox(me, me ? defaultReader(this.store, me) : undefined);
   }
 
   // S-76 req 3: a lead agent gives a spec to another connected agent, which gets it as its work.
-  assign(args: { id: string; agent: string }, agents = connectedAgents()): Card {
+  assign(args: { id: string; agent: string }, agents = connectedAgents(this.store)): Card {
     const card = this.store.get(args.id);
     if (card.kind !== "spec") throw new Error(`${card.id} is a ${card.kind}; only specs are assigned`);
     if (["done", "replaced", "rejected"].includes(card.status)) throw new Error(`${card.id} is ${card.status}; assign a spec that is still to be built`);
@@ -698,7 +704,7 @@ export class Board {
 
   // S-76 req 4: a smaller task for another agent (fix or investigate one requirement, run a check),
   // shown under the spec it came from. Spill starts that agent with the task as its work.
-  task(args: { spec: string; agent: string; text: string }, agents = connectedAgents()): Task {
+  task(args: { spec: string; agent: string; text: string }, agents = connectedAgents(this.store)): Task {
     const spec = this.store.get(args.spec);
     if (spec.kind !== "spec") throw new Error(`${spec.id} is a ${spec.kind}; tasks go under a spec`);
     if (!agents.includes(args.agent)) throw new Error(`No agent named ${args.agent} is connected (connected: ${agents.join(", ") || "none"})`);
@@ -764,10 +770,10 @@ export class Board {
   // Set the spotlight (S-18). Every ID must exist; clear removes it.
   // S-13 / D-4: Claude records the result of running a spec's acceptance checks.
   // S-48: Claude's progress steps for the active build. The full list (steps, or items under the
-  // old spill_todos name) replaces the steps; done: [n] marks steps finished by number (1-based)
+  // old spill.progress name) replaces the steps; done: [n] marks steps finished by number (1-based)
   // without resending them. S-56 req 7: logged for the Activity tab ("steps_planned",
   // "steps_updated", "steps_done"; detail "d of N", then one "n. text" line per finished step).
-  // Claude's own events, so they stay out of spill_inbox.
+  // Claude's own events, so they stay out of spill.inbox.
   progress(args: { id: string; steps?: { text: string; done?: boolean }[]; items?: { text: string; done?: boolean }[]; done?: number[] }): TodoList {
     const card = this.store.get(args.id);
     if (card.kind !== "spec") throw new Error(`${card.id} is not a spec`);
@@ -873,7 +879,8 @@ export class Board {
   }
 }
 
-// S-76: the names of the connected agents.
-export function connectedAgents(): string[] {
-  return new Agents().list().map((a) => a.name);
+// S-76: the names of the connected agents: the ones Spill runs, and those that joined this board.
+export function connectedAgents(store: Store): string[] {
+  const a = new Agents();
+  return [...new Set([...a.list(), ...a.joinedTo(dirname(store.dir))].map((x) => x.name))];
 }

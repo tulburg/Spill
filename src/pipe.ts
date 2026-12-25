@@ -7,6 +7,7 @@
 // Board events are lines starting "event": "event ready" once it can answer, and "event change"
 // whenever the board files change. It exits when stdin closes. (Tabs and base64 keep the app's side
 // free of a JSON parser.)
+import { Waker } from "./waker";
 import { writeLog } from "./log";
 import { Runner } from "./run";
 import { boardHandler } from "./server";
@@ -34,7 +35,7 @@ export async function answer(handle: (req: Request) => Promise<Response>, line: 
 export async function runPipe(store: Store): Promise<void> {
   const out = (line: string) => process.stdout.write(`${line}\n`);
   // S-75: the board runs the project's agent; a board change hands it the user's actions.
-  const runner = new Runner(store, { onChange: () => out("event\tchange") });
+  const runner = new Runner(store, { onChange: () => out("event\tchange"), waker: new Waker(store, { onChange: () => out("event\tchange") }) });
   const board = boardHandler(
     store,
     () => {

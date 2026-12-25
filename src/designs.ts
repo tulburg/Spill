@@ -5,7 +5,7 @@
 import { writeLog } from "./log";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Store } from "./store";
+import { type Store, currentAgent } from "./store";
 
 // ---- A small HTML tree: enough for inline-styled design HTML, not a full browser parser.
 
@@ -183,6 +183,7 @@ interface Index {
 // for the whole design when the spec has fewer than two variants.
 export interface Reply {
   by: "user" | "claude";
+  agent?: string; // S-74: which agent, when known
   text: string;
   at: string;
   // S-46 req 15: the user's notes and replies wait in the review until Send review.
@@ -652,7 +653,7 @@ export class Designs {
   // clears it from the review UI (S-46 reqs 5, 8). Only Claude resolves.
   reply(a: { spec: string; pin?: number; comment?: string; text?: string; resolve?: boolean }): string {
     this.checkSpec(a.spec);
-    if (a.resolve && this.actor !== "claude") throw new Error("Only Claude resolves review notes");
+    if (a.resolve && this.actor !== "claude") throw new Error("Only agents resolve review notes");
     const text = (a.text ?? "").trim();
     const fb = this.feedbackOf(a.spec);
     const at = new Date().toISOString();
@@ -661,7 +662,7 @@ export class Designs {
       if (!p) throw new Error(`No pin ${a.pin} on ${a.spec}`);
       if (p.unsent && this.actor === "claude") throw new Error(`Pin ${p.n} is not sent yet`);
       if (!text && !a.resolve) throw new Error("Reply text is required");
-      if (text) p.replies.push({ by: this.actor, text, at, ...(this.actor === "user" ? { unsent: true } : {}) });
+      if (text) p.replies.push({ by: this.actor, text, at, ...(this.actor === "user" ? { unsent: true } : currentAgent() ? { agent: currentAgent() } : {}) });
       if (a.resolve) p.resolved = at;
       this.saveFeedback(a.spec, fb);
       if (this.actor === "user") return `Reply on pin ${p.n} added to the review`;
@@ -674,7 +675,7 @@ export class Designs {
       if (!n) throw new Error(`No comment ${a.comment} on ${a.spec}`);
       if (n.unsent && this.actor === "claude") throw new Error(`Comment ${n.id} is not sent yet`);
       if (!text && !a.resolve) throw new Error("Reply text is required");
-      if (text) n.replies.push({ by: this.actor, text, at, ...(this.actor === "user" ? { unsent: true } : {}) });
+      if (text) n.replies.push({ by: this.actor, text, at, ...(this.actor === "user" ? { unsent: true } : currentAgent() ? { agent: currentAgent() } : {}) });
       if (a.resolve) n.resolved = at;
       this.saveFeedback(a.spec, fb);
       if (this.actor === "user") return `Reply on comment ${n.id} added to the review`;
