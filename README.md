@@ -130,7 +130,9 @@ Spill wakes an agent when you build, answer or message. As it connects, the agen
 | Listener | The agent keeps `spill wait` running in the background. |
 | None | The agent sees your changes when it next looks at the board. |
 
-A command an agent gives runs only after you press **Allow** on the board, and a changed one asks again. Spill then sends a test message, and the agent counts as connected once it has answered. If an agent misses your messages, Spill tries again after 30 seconds, 2 minutes and 10 minutes, then says so on the board, with **Try again**.
+A command an agent gives runs only after you press **Allow** on the board, and a changed one asks again. Spill then sends a test message, and the agent counts as connected once it has answered. If your messages stop getting through, Spill tries again after 30 seconds, 2 minutes and 10 minutes, then says so on the board, with **Try again**. Nothing is lost meanwhile: they are sent as one message once the agent can be reached, even after a restart. `spill logs` says why a message failed.
+
+Waking a Claude session needs a Claude login on this Mac. If it is missing or has expired, the board says **Claude login required**: run `claude auth login` in a terminal and sign in, and Spill connects by itself.
 
 ### Several agents on one board
 

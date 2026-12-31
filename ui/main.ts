@@ -3343,7 +3343,7 @@ function projectMenu(): HTMLElement {
     item("Decisions log", { right: String(decisions), onclick: () => openSearch(null, "D-") }),
     // S-73 req 2: copy the board's connect line.
     item("Connect an agent...", {
-      right: connected() ? `${named(connected()!.name)}, ${agentState(connected()!.name).word}` : "None",
+      right: connected() ? (agentState(connected()!.name).login ? "Login required" : `${named(connected()!.name)}, ${agentState(connected()!.name).word}`) : "None",
       onclick: async () => {
         menuOpen = false;
         render();
@@ -3450,7 +3450,7 @@ function agentAvailable(name: string): boolean {
   if (run) return run.state === "available";
   const l = data.names?.[name]?.link?.state;
   const j = agentsInfo?.joined?.find((x) => named(x.name) === name);
-  return l === "connected" || (l !== "unreachable" && !!j && recentlySeen(j));
+  return l === "connected" || (l !== "unreachable" && l !== "login" && !!j && recentlySeen(j));
 }
 async function copyConnect(): Promise<boolean> {
   const line = agentsInfo?.connectLine;
@@ -3482,13 +3482,17 @@ function toast(text: string) {
 }
 // S-75 req 12: where an agent on this board stands, in the words every place shows.
 const HOW: Record<string, string> = { session: "Wakes through its Claude session.", command: "Wakes with its own command.", start: "Spill starts it.", listener: "Wakes through its listener." };
-function agentState(name: string): { word: string; line: string; sent?: string; retry?: true; ok?: true } {
+// S-75 v3 req 23: a missing Claude login, said plainly and the same way everywhere.
+const loginLine = (name: string) => `Spill needs you to sign in to Claude before it can wake ${named(name)}. Run \`claude auth login\` in a terminal and sign in. Spill connects by itself after that.`;
+const loginText = (name: string) => loginLine(name).split("`").map((t, i) => (i % 2 ? h("code", { class: "cb-code" }, t) : t));
+function agentState(name: string): { word: string; line: string; sent?: string; retry?: true; ok?: true; login?: true } {
   const n = data.names?.[named(name)];
   const l = n?.link;
   if (n?.ask) return { word: "waiting for you", line: "Waiting for you to allow its command." };
   if (n?.how === "none") return { word: "joined", line: "Spill can't wake it. It sees the board when it looks." };
   if (!n?.how) return { word: "joined, not checked yet", line: `Waiting for ${named(name)} to choose how Spill wakes it.` };
   if (l?.state === "connected") return { word: "connected", ok: true, line: `${HOW[n.how]}${l.sent && l.answered && !l.missed ? ` Answered in ${Math.max(1, Math.round((Date.parse(l.answered) - Date.parse(l.sent)) / 1000))} s.` : ""}` };
+  if (l?.state === "login") return { word: "login required", retry: true, login: true, line: loginLine(name).replaceAll("`", "") };
   if (l?.state === "unreachable") return { word: "can't be reached", retry: true, line: `${sentence(l.error ?? "It did not answer")} Your messages are kept on the board.` };
   return { word: "being checked", line: `Waiting for ${named(name)} to ${l?.step === "Taken" ? "answer" : "take it"}.`, sent: l?.sent };
 }
@@ -3515,6 +3519,13 @@ function allowBox(name: string): HTMLElement {
 // Req 14: an agent that did not get the user's actions.
 function missedBox(name: string): HTMLElement {
   const l = data.names![name].link!;
+  if (l.state === "login")
+    return h(
+      "div",
+      { class: "connect-box" },
+      h("div", { class: "cb-head" }, agentDot(name), h("b", { class: "cb-ask" }, "Claude login required"), h("span", { class: "sp" }), h("button", { class: "btn", onclick: () => void wakeAnswer(name, "retry") }, "Try again")),
+      h("span", { class: "cb-hint" }, ...loginText(name), l.missed ? ` ${l.missed === 1 ? "1 message is" : `${l.missed} messages are`} waiting for it.` : null),
+    );
   const over = (l.tries ?? 1) > 1 ? `Spill tried ${l.tries} times` : "Spill tried once";
   return h(
     "div",
@@ -3528,7 +3539,7 @@ function missedBox(name: string): HTMLElement {
       h("button", { class: "btn", onclick: () => openSettings("agents") }, "Open Settings"),
       h("button", { class: "btn primary", onclick: () => void wakeAnswer(name, "retry") }, "Try again"),
     ),
-    h("span", { class: "cb-hint" }, `${over}: ${(l.error ?? "it did not answer").replace(/[.]$/, "")}. ${l.missed === 1 ? "It is" : "They are"} still on the board, and ${name} will see ${l.missed === 1 ? "it" : "them"} when it next looks.`),
+    h("span", { class: "cb-hint" }, `${over}: ${(l.error ?? "it did not answer").replace(/[.]$/, "")}. ${l.missed === 1 ? "It is" : "They are"} kept, and ${name} gets ${l.missed === 1 ? "it" : "them"} once Spill can reach it.`),
   );
 }
 const askBoxes = () => agentsHere().filter((n) => data.names![n].ask).map(allowBox);
@@ -3546,11 +3557,11 @@ function connectBox(): HTMLElement {
         "div",
         { class: "cb-head" },
         agentDot(name),
-        h("span", { class: "cb-who" }, h("b", {}, name), /^joined/.test(s.word) ? ` ${s.word}` : ` ${s.word === "can't be reached" ? "" : "is "}${s.word}`),
+        s.login ? h("b", { class: "cb-ask" }, "Claude login required") : h("span", { class: "cb-who" }, h("b", {}, name), /^joined/.test(s.word) ? ` ${s.word}` : ` ${s.word === "can't be reached" ? "" : "is "}${s.word}`),
         h("span", { class: "sp" }),
         s.retry ? h("button", { class: "btn", onclick: () => void wakeAnswer(name, "retry") }, "Try again") : s.ok || s.word === "joined" ? copy("Copy connect line") : null,
       ),
-      h("span", { class: "cb-hint" }, s.sent ? h("span", { "data-sent": s.sent }, sentAgo(s.sent)) : null, s.line),
+      h("span", { class: "cb-hint" }, s.sent ? h("span", { "data-sent": s.sent }, sentAgo(s.sent)) : null, ...(s.login ? loginText(name) : [s.line])),
     );
   }
   return h(
@@ -3567,7 +3578,7 @@ let noticeKey = "";
 function updateNotice() {
   const here = data.blank || DESIGN_WIN || settingsOpen ? [] : agentsHere();
   const ask = here.find((n) => data.names![n].ask);
-  const missed = here.find((n) => data.names![n].link?.state === "unreachable" && data.names![n].link!.missed);
+  const missed = here.find((n) => data.names![n].link?.state === "login") ?? here.find((n) => data.names![n].link?.state === "unreachable" && data.names![n].link!.missed);
   const key = JSON.stringify([ask, ask && data.names![ask].ask, missed, missed && data.names![missed].link]);
   if (key === noticeKey) return;
   noticeKey = key;
@@ -3636,7 +3647,7 @@ function settingsPanel(): HTMLElement {
           { class: "st-row st-agent" },
           agentDot(name),
           h("div", { class: "st-lbl" }, h("span", { class: "k" }, name, name === data.primary ? h("span", { class: "st-tag" }, "Primary") : null)),
-          h("div", { class: "v" }, h("span", { class: `st-tag${ok ? " ok" : " off"}` }, ok ? "Available" : "Not available")),
+          h("div", { class: "v" }, h("span", { class: `st-tag${ok ? " ok" : " off"}` }, ok ? "Available" : data.names?.[name]?.link?.state === "login" ? "Login required" : "Not available")),
         );
       }),
       stRow("Add an agent", "Paste the connect line into its session.", h("button", { class: "btn primary", disabled: !info?.connectLine, onclick: async () => toast((await copyConnect()) ? "Connect line copied" : "Could not copy the connect line") }, "Copy connect line")),
@@ -3694,7 +3705,7 @@ function toolbar(needs: number): HTMLElement {
       live ? null : h("span", { class: "offline" }, "Reconnecting"),
       ...(agentsInfo?.joined ?? []).slice(0, 3).map((j) => {
         const s = agentState(j.name);
-        return h("span", { class: `tb-agent${s.ok || recentlySeen(j) ? "" : " idle"}`, title: `${named(j.name)}: ${s.word}. ${s.line}` }, agentDot(j.name), named(j.name), s.retry ? h("span", { class: "tb-bad" }, "can't reach") : null);
+        return h("span", { class: `tb-agent${s.ok || recentlySeen(j) ? "" : " idle"}`, title: `${named(j.name)}: ${s.word}. ${s.line}` }, agentDot(j.name), named(j.name), s.retry ? h("span", { class: "tb-bad" }, s.login ? "login required" : "can't reach") : null);
       }),
       needs ? h("button", { class: "needs", title: "Needs you", onclick: (e: Event) => (e.stopPropagation(), openSearch("needs")) }, h("i", {}), String(needs)) : null,
       h("span", { class: "kbd" }, "Cmd K"),

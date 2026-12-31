@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-import { type Wake, wakeAllowed } from "./wake";
-import { listen } from "./waker";
+import { LOGIN_COMMAND, type Wake, wakeAllowed } from "./wake";
+import { listen, loginMissing } from "./waker";
 import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, fstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -262,11 +262,13 @@ async function agentCommand(args: string[]): Promise<void> {
       agents.setWake(me, wake, board);
       actAs(me);
       store.log({ actor: "claude", action: "wake", card: "-", detail: wake.kind });
+      // S-75 v3 req 23: a missing login is said here too, so the agent can tell the user.
+      const login = wake.kind === "session" && (await loginMissing()) ? `Claude login required. Tell the user now: "Spill needs you to sign in to Claude before it can wake ${me}. Run \`${LOGIN_COMMAND}\` in a terminal and sign in. Spill connects by itself after that."\n` : "";
       const waitLine = `Start this now in the background, and again each time it exits: ${spillCommand()} wait --as ${shq(me)}\n`;
       return console.log(
         wake.kind === "none"
           ? "Spill will not wake you. Read your inbox before each step and before you end your turn."
-          : `${wake.kind === "listener" ? waitLine : wakeAllowed(agents.names(board)[me].wake!) ? "" : "The user allows this command on the board first; you have nothing to do for that.\n"}${wake.kind === "start" ? "Spill then starts you once to check that you answer." : "Spill then sends you a test message. Run the command in it as soon as it arrives; you are connected once you have."}`,
+          : `${login}${wake.kind === "listener" ? waitLine : wakeAllowed(agents.names(board)[me].wake!) ? "" : "The user allows this command on the board first; you have nothing to do for that.\n"}${wake.kind === "start" ? "Spill then starts you once to check that you answer." : "Spill then sends you a test message. Run the command in it as soon as it arrives; you are connected once you have."}`,
       );
     }
     case "ready": {

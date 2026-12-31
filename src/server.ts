@@ -367,7 +367,13 @@ export function boardHandler(store: Store, onChange: () => void = () => {}, runn
               const w = agents.names(root)[name]?.wake;
               if (!w || !("command" in w) || w.command.map(shq).join(" ") !== b.command) throw new Error("The command changed; look at it again");
               agents.allowWake(name, w.command, b.action === "allow", root);
-            } else if (b.action === "retry") agents.setLink(name, undefined, root);
+            } else if (b.action === "retry") {
+              const link = agents.names(root)[name]?.link;
+              if (link) {
+                const { error, why, missed, tries, taken, ...rest } = link;
+                agents.setLink(name, { ...rest, state: "checking", step: "Sent", sent: new Date().toISOString(), again: true }, root);
+              }
+            }
             else if (b.action === "parallel") setParallelLimit(store, Number(b.parallel));
             else throw new Error("Unknown action");
             onChange();

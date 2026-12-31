@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { screenshot } from "./render";
 import { type Card, type Focus, type SpillEvent, type Store, currentAgent } from "./store";
 import { Agents } from "./agents";
+import { shq, spillCommand, wakePicks } from "./setup";
 import { inboxLine } from "./wake";
 import { agentsLine } from "./run";
 import { rulesNote } from "./rules";
@@ -547,7 +548,8 @@ export const TOOLS: Tool[] = [
       // S-75: the first line says whether Spill runs this agent.
       const title = (id: string) => (id !== "-" && b.store.has(id) ? b.store.get(id).title : undefined);
       const data = events.map((e) => ({ at: e.at, by: e.actor, action: e.action, card: e.card, title: title(e.card), text: e.detail ?? "", ...(e.action === "message" ? { thread: e.thread ?? e.at } : {}) }));
-      const wakes = inboxLine(process.env, reader(b.store));
+      const me = reader(b.store);
+      const wakes = [inboxLine(process.env, me), ...(me && !me.wake && !process.env.SPILL_AGENT ? wakePicks(me.name, shq(spillCommand())) : [])].join("\n");
       return out([wakes, r, body].filter(Boolean).join("\n\n"), data, [wakes, r, rulesNote(b.store)].filter(Boolean).join("\n"));
     },
   },

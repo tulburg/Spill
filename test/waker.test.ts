@@ -8,7 +8,8 @@ import { Board } from "../src/board";
 import { boardHandler } from "../src/server";
 import { Store, actAs } from "../src/store";
 import type { Wake, WakeResult } from "../src/wake";
-import { Waker, desktopClaude, liveSession, relayResult } from "../src/waker";
+import { readLog } from "../src/log";
+import { Waker, desktopClaude, liveSession, loginMissing, relayResult } from "../src/waker";
 
 const REPO = join(import.meta.dir, "..");
 const CLI = join(REPO, "src", "cli.ts");
@@ -290,4 +291,189 @@ test("the same agent on two boards: an action on one wakes only its session ther
   expect(sent.length).toBeGreaterThan(0);
   expect(sent.every((s) => s.wake.kind === "session" && s.wake.session === "a")).toBe(true);
   expect(elsewhere).toEqual([]);
+});
+
+describe("connections that stay (S-75 v3)", () => {
+  const session: Wake = { kind: "session", session: "local_x" };
+  let problem: WakeResult | undefined;
+  const LOGIN: WakeResult = { taken: false, error: "Claude login required: run claude auth login", why: "login" };
+  const make = (retry = [20, 20, 20]) =>
+    new Waker(store, { waits: { gather: 10, retry }, probeMs: 40, check: async () => problem, deliver: async (wake, m) => (problem ? problem : (sent.push({ wake, agent: m.agent, message: m.message }), answer)) });
+  const run = async (ms: number) => {
+    for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(5)) waker!.poke();
+  };
+  const readInbox = (n: string) => (actAs(n), new Board(store, "claude").inbox(), actAs(undefined));
+  const wakes = () => sent.filter((s) => s.message.includes("the user acted")).length;
+  beforeEach(async () => {
+    waker!.close();
+    problem = undefined;
+    waker = make();
+    agents.join("Claude Code", root, { kind: "claude", session: "local_x" });
+    agents.setWake("Claude Code", session, root);
+    setProjectDefault(store, "Claude Code");
+  });
+  const linkNow = () => agents.names(root)["Claude Code"].link;
+  const joinIt = async () => {
+    await run(20);
+    ready("Claude Code", code());
+    expect(linkNow()?.state).toBe("connected");
+    sent = [];
+  };
+
+  test("while connecting, a missing login is its own state, and it connects by itself once it is back", async () => {
+    problem = LOGIN;
+    await run(100);
+    expect(linkNow()).toMatchObject({ state: "login", why: "login" });
+    expect(sent).toEqual([]);
+    problem = undefined;
+    await run(100);
+    expect(sent.length).toBe(1);
+    ready("Claude Code", code());
+    expect(linkNow()?.state).toBe("connected");
+    expect(linkNow()?.why).toBeUndefined();
+    expect(linkNow()?.error).toBeUndefined();
+  });
+
+  test("messages wait for the login and then arrive as one wake", async () => {
+    await joinIt();
+    problem = LOGIN;
+    const u = new Board(store, "user");
+    u.message("one");
+    await run(60);
+    u.message("two");
+    await run(60);
+    expect(linkNow()).toMatchObject({ state: "login", missed: 2 });
+    expect(sent).toEqual([]);
+    problem = undefined;
+    for (let i = 0; i < 40 && !sent.length; i++) await run(5);
+    expect(sent.length).toBe(1);
+    expect(sent[0].message.match(/^message/gm)?.length).toBe(2);
+    readInbox("Claude Code");
+    await run(20);
+    expect(linkNow()?.state).toBe("connected");
+    expect(linkNow()?.missed).toBeUndefined();
+    const n = sent.length;
+    await run(120);
+    expect(sent.length).toBe(n);
+  });
+
+  test("a login that goes missing shows with nothing waiting", async () => {
+    await joinIt();
+    problem = LOGIN;
+    waker!.close();
+    waker = make();
+    await run(30);
+    expect(linkNow()?.state).toBe("login");
+  });
+
+  test("reading the inbox by itself does not make a failing connection connected", async () => {
+    await joinIt();
+    answer = { taken: false, error: "no answer" };
+    new Board(store, "user").message("one");
+    await run(20);
+    expect(linkNow()?.state).toBe("unreachable"); // from the first failed try
+    await run(120);
+    expect(linkNow()?.missed).toBe(1);
+    readInbox("Claude Code");
+    await run(30);
+    expect(linkNow()).toMatchObject({ state: "unreachable" });
+    expect(linkNow()?.missed).toBeUndefined();
+    answer = { taken: true };
+    new Board(store, "user").message("two");
+    await run(30);
+    readInbox("Claude Code");
+    await run(20);
+    expect(linkNow()?.state).toBe("connected");
+  });
+
+  test("after the last retry the message waits for the next action or Try again", async () => {
+    await joinIt();
+    answer = { taken: false, error: "no answer" };
+    new Board(store, "user").message("one");
+    await run(150);
+    const n = sent.length;
+    expect(n).toBe(4);
+    await run(80);
+    expect(sent.length).toBe(n);
+    answer = { taken: true };
+    const b = boardHandler(store);
+    await b.handle(new Request("spill://localhost/api/agents", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "retry", name: "Claude Code" }) }));
+    b.close();
+    expect(linkNow()?.state).toBe("checking");
+    await run(15);
+    expect(sent.length).toBe(n + 1);
+    expect(sent.at(-1)!.message).toContain("the user acted");
+  });
+
+  test("a restarted board sends what was waiting, and nothing already read", async () => {
+    await joinIt();
+    problem = LOGIN;
+    const u = new Board(store, "user");
+    u.message("read already");
+    readInbox("Claude Code");
+    u.message("still waiting");
+    await run(30);
+    waker!.close();
+    waker = make([5000]);
+    problem = undefined;
+    await run(120);
+    expect(wakes()).toBe(1);
+    readInbox("Claude Code");
+    await run(20);
+    expect(readLog(store).filter((l) => l.what === "wake Claude Code").at(-1)?.message).toBe("can be reached again");
+    expect(sent.at(-1)!.message.match(/^message/gm)?.length).toBe(1);
+    readInbox("Claude Code");
+    await run(20);
+    waker!.close();
+    sent = [];
+    waker = make([5000]);
+    await run(60);
+    expect(wakes()).toBe(0);
+  });
+
+  test("failures and the first success after one are in the log, without the message, a code or a token", async () => {
+    answer = { taken: false, error: "could not", detail: `it said: agent ready abcd1234 --as x and sk-ant-${"a".repeat(40)}` };
+    await run(30);
+    answer = { taken: false, error: "the wake command ended with exit code 3: secret words" };
+    agents.setLink("Claude Code", undefined, root);
+    await run(20);
+    answer = { taken: true };
+    agents.setLink("Claude Code", undefined, root);
+    await run(20);
+    ready("Claude Code", code());
+    const log = readLog(store).filter((l) => l.what === "wake Claude Code").map((l) => l.message).slice(-3);
+    expect(log[0]).toContain("session, step Sent, try 1: it said");
+    expect(log[1]).toEndWith("exit code 3");
+    expect(log[2]).toBe("can be reached again");
+    expect(log.join()).not.toMatch(/abcd1234|sk-ant-a|secret/);
+  });
+
+  test("the login check believes only a clear no; a run that cannot authenticate counts as one", async () => {
+    const fake = (body: string) => {
+      const f = join(temp(), "claude");
+      writeFileSync(f, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      return f;
+    };
+    expect(await loginMissing(fake(`echo '{"loggedIn": false}'; exit 1`))).toBe(true);
+    expect(await loginMissing(fake(`echo '{"loggedIn": true}'`))).toBe(false);
+    expect(await loginMissing(fake("echo unknown command; exit 1"))).toBe(false);
+    expect(await loginMissing("/nowhere/claude")).toBe(false);
+    const said = "Failed to authenticate: this login reached its time limit and cannot be renewed.";
+    expect(relayResult(JSON.stringify({ is_error: true, result: said }), 1)).toMatchObject({ taken: false, why: "auth", error: "Claude login required: run claude auth login" });
+    // The same words in a message that got through are not a failure.
+    expect(relayResult(JSON.stringify({ is_error: false, result: `{"success":true} ${said}` }), 0)).toEqual({ taken: true });
+    const env = { CLAUDECODE: "1", CLAUDE_CODE_HOST_SESSION_ID: "local_x", SPILL_CLAUDE: fake(`echo '{"loggedIn": false}'; exit 1`) };
+    expect(sh(["agent", "wake", "Claude Code", "--session"], env).out).toContain("Claude login required. Tell the user now");
+    expect(sh(["agent", "wake", "Claude Code", "--session"], { ...env, SPILL_CLAUDE: fake(`echo '{"loggedIn": true}'`) }).out).not.toContain("login required");
+  });
+
+  test("an agent that never chose how it is woken is told at each inbox read, until it has", () => {
+    sh(["agent", "connect", root, "--name", "Muse"]);
+    writeFileSync(join(root, ".spill", "script.ts"), "spill.inbox();");
+    const read = () => (writeFileSync(join(root, ".spill", "script.ts"), "spill.inbox();"), sh(["code", "--as", "Muse"]).out);
+    expect(read()).toContain("You have not chosen how Spill wakes you");
+    expect(read()).toContain("agent wake Muse --listen");
+    sh(["agent", "wake", "Muse", "--none"]);
+    expect(read()).not.toContain("You have not chosen");
+  });
 });

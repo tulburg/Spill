@@ -8,6 +8,8 @@ import { randomBytes } from "node:crypto";
 export function inboxLine(env: Record<string, string | undefined> = process.env, me?: { name: string; wake?: Wake }): string {
   if (env.SPILL_AGENT) return `Spill runs you (agent ${env.SPILL_AGENT}) and hands you each action the user takes. When you are done or need the user, end your turn; never wait or poll.`;
   if (me?.wake?.kind === "listener") return `Spill tells you when the user acts through your listener: keep \`spill wait --as '${me.name}'\` running in the background, and start it again each time it exits.`;
+  // v3 req 21: it joined and never picked a way; tools.ts adds the commands.
+  if (me && !me.wake) return "You have not chosen how Spill wakes you, so nothing tells you when the user acts. Choose now:";
   if (me?.wake && me.wake.kind !== "none" && wakeAllowed(me.wake)) return "Spill wakes you when the user acts. When you are done or need the user, end your turn; never wait or poll.";
   return "Spill does not run this session, so nothing tells you when the user acts: call spill.inbox before each step and before you end your turn.";
 }
@@ -35,7 +37,7 @@ export const wakeAllowed = (w: Wake): boolean => (w.kind !== "command" && w.kind
 
 // Req 12: where an agent's connection stands. No link yet is "joined": it ran connect and nothing more.
 export interface Link {
-  state: "checking" | "connected" | "unreachable";
+  state: "checking" | "connected" | "unreachable" | "login"; // login: Claude isn't logged in for Spill's runs (v3 req 23)
   for: string; // the technique this is about; a changed one is tested again
   board: string;
   step?: "Sent" | "Taken" | "Answered"; // the step reached, or the one that failed
@@ -45,7 +47,16 @@ export interface Link {
   answered?: string;
   missed?: number; // user actions it did not get, after how many tries
   tries?: number;
+  why?: WakeWhy; // what to look for before trying again (v3 req 18)
+  again?: true; // the user pressed Try again
 }
+
+// Why a wake failed, when Spill can tell: the login check failed, a run could not authenticate though
+// the check passed, the session is closed, or the listener isn't running.
+export type WakeWhy = "login" | "auth" | "closed" | "listener";
+export const needsLogin = (why?: WakeWhy) => why === "login" || why === "auth";
+export const LOGIN_COMMAND = "claude auth login";
+export const LOGIN_ERROR = `Claude login required: run ${LOGIN_COMMAND}`;
 
 export interface WakeAction {
   card: string;
@@ -62,7 +73,8 @@ export function wakeText(board: string, actions: WakeAction[], read: string): st
   return [`Spill: the user acted on the board at ${board}`, ...lines, `Read your inbox: ${read}`].join("\n");
 }
 
-export type WakeResult = { taken: true } | { taken: false; error: string };
+// detail is for the log only.
+export type WakeResult = { taken: true } | { taken: false; error: string; why?: WakeWhy; detail?: string };
 
 // Req 7: run the agent's wake command. The message goes in the environment, never into a shell line.
 // Exit 0 means the agent has it; anything else, or no exit in time, means it has not.
@@ -128,30 +140,51 @@ export function wakeWho(names: string[], a: { assigned?: string; text?: string; 
 }
 
 // Req 14: one agent's real wakes. Actions close together go as one wake; it counts as heard when the
-// agent reads its inbox, and until then it is sent again after each retry wait, then given up.
+// agent reads its inbox, and until then it is sent again after each retry wait. After the last one, or
+// at once when a login is missing, the actions stay here, parked, until kick() or the next action (v3 req 18).
 export class WakeQueue {
   private waiting: WakeAction[] = [];
   private tries = 0;
   private sending = false;
   private timer?: ReturnType<typeof setTimeout>;
   private round = 0;
+  private parked = false;
+  private took = false; // the last send was taken
   constructor(
     private send: (actions: WakeAction[]) => Promise<WakeResult>,
     private unreached: (error: string, actions: number, tries: number) => void,
     private waits = { gather: 3000, retry: [30_000, 120_000, 600_000] },
+    private sent: (r: WakeResult, tries: number, heard: boolean) => void = () => {},
   ) {}
+  get size(): number {
+    return this.waiting.length;
+  }
   add(a: WakeAction): void {
     this.waiting.push(a);
+    if (this.parked) (this.parked = false), (this.tries = 0);
     // A wake already on its way, or waiting to be sent again, takes the new action with it.
     if (!this.timer && !this.sending) this.later(this.waits.gather);
   }
-  // The agent read its inbox: everything up to now is heard.
-  heard(): void {
+  // Send what is waiting now, with every retry again. False when there is nothing to send.
+  kick(): boolean {
+    if (!this.waiting.length) return false;
+    if (this.sending) return true;
+    clearTimeout(this.timer);
+    this.parked = false;
+    this.tries = 0;
+    this.later(0);
+    return true;
+  }
+  // The agent read its inbox: everything up to now is heard. True when a wake had got through to it.
+  heard(): boolean {
+    const took = this.took;
     this.round++;
     this.waiting = [];
     this.tries = 0;
+    this.parked = this.took = false;
     clearTimeout(this.timer);
     this.timer = undefined;
+    return took;
   }
   close(): void {
     this.heard();
@@ -165,16 +198,16 @@ export class WakeQueue {
     const round = this.round;
     const r = await this.send([...this.waiting]).catch((e): WakeResult => ({ taken: false, error: (e as Error).message }));
     this.sending = false;
+    this.took = r.taken && round === this.round;
+    this.sent(r, this.tries + 1, round !== this.round);
     if (round !== this.round) {
       // Heard while it was being sent; actions since then still need a wake.
       if (this.waiting.length) this.later(this.waits.gather);
       return;
     }
     const wait = this.waits.retry[this.tries++];
-    if (wait !== undefined) return this.later(wait);
-    const n = this.waiting.length;
-    const tries = this.tries;
-    this.heard();
-    this.unreached(r.taken ? "it took the message but did not read its inbox" : r.error, n, tries);
+    if (wait !== undefined && !(!r.taken && needsLogin(r.why))) return this.later(wait);
+    this.parked = true;
+    this.unreached(r.taken ? "it took the message but did not read its inbox" : r.error, this.waiting.length, this.tries);
   }
 }

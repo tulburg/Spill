@@ -152,19 +152,22 @@ export function allowances(kind: string | undefined, spill: string): string {
 }
 
 // S-75 req 8: the ways this session can be woken, the best fit first, each with the command that picks it.
-function wakeChoices(name: string, spill: string, board: string): string {
+export function wakeChoices(name: string, spill: string, board: string): string {
   const wake = new Agents().names(board)[name]?.wake;
   const pick = `${spill} agent wake ${shq(name)}`;
   const how = { session: "through your Claude session", command: "with your wake command", start: "by starting you", listener: "through your listener", none: "" };
   if (wake && wake.kind !== "none") return `Spill wakes you ${how[wake.kind]} when the user acts. To change that: ${pick}.`;
+  return ["Choose how Spill wakes you when the user acts, by running the first of these that fits you. You are connected once you answer the test message it sends:", ...wakePicks(name, spill)].join("\n");
+}
+export function wakePicks(name: string, spill: string): string[] {
+  const pick = `${spill} agent wake ${shq(name)}`;
   return [
-    "Choose how Spill wakes you when the user acts, by running the first of these that fits you. You are connected once you answer the test message it sends:",
     ...(process.env.CLAUDE_CODE_HOST_SESSION_ID ? [`   ${pick} --session   (you are a Claude desktop session: Spill sends you a message)`] : []),
     `   ${pick} --command COMMAND   (your app takes messages from outside: COMMAND gets it in $SPILL_MESSAGE and exits 0 once it has it)`,
     `   ${pick} --start COMMAND   (one command runs you with a prompt as its last argument: Spill starts you with each piece of work)`,
     `   ${pick} --listen   (none of those: you keep ${spill} wait running in the background)`,
     `   ${pick} --none   (you can't be woken: you see the board when you look)`,
-  ].join("\n");
+  ];
 }
 
 // S-74: the agent picks its own color, from the ones no other agent has.
